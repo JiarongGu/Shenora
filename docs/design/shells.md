@@ -263,7 +263,11 @@ edge), and keeps the last it was sent, so the app holds no copy of the page's pa
 `START_DRAG` from a maximized window goes to the system's move loop, which drags the window off its strip and
 restores it under the pointer, as a caption's drag does. Only a maximize the system cannot see (an `IAppMaximizable`,
 or the options' `IsMaximized`, with `WindowState` Normal) is refused: the system would drag the maximized size with
-restore bounds it does not have.
+restore bounds it does not have. Measured with the real pointer (`SendInput`, the press checked with `WindowFromPoint`
+to land on the page) on the desktop sample at 200 %: a press on the strip 36 px below the top of the screen started the
+system's move loop (`GUI_INMOVESIZE`), and the window came off maximized at its windowed size (2560 × 1600) within the
+first 20 px of a drag down, the pointer at the same fraction of its width; before the change the press started no loop
+and 300 px of drag left the window maximized.
 
 **The system menu** is the window's own, whichever way it opens: a page's `SHOW_SYSTEM_MENU`, a right click on a
 Chromium page's drag area, Alt+Space, the taskbar. With the real pointer and keys, a right click (on the WebView2
@@ -283,12 +287,17 @@ things make that true:
 
 **A lone Alt is not the system menu's.** Alt alone or F10 reaches a window as `WM_SYSCOMMAND` `SC_KEYMENU` with no
 character, and the system's answer, on an active window with no menu bar, is menu mode on the system menu: the menu
-does not open, a framed window lights its caption icon as the only cue, and every key goes to the menu until Esc.
+does not open, a framed window lights its caption icon as the only cue, and the next key goes to the menu, not the page.
 A frameless window shows no cue, so a lone Alt seemed to take the keyboard away (`GetGUIThreadInfo` flags `0xc`, menu
 mode and system menu, with the form as menu owner, measured in an adopting app). A frameless `OptimizedForm` answers
 it itself, as Chromium's own frame does; Alt+Space carries its character and opens the menu, and a window with a menu
 strip (its `MainMenuStrip`, or any `MenuStrip` among its controls, as WinForms looks) keeps a lone Alt, since WinForms
-activates the strip. An inactive window never enters menu mode, so this is measured on an active one.
+activates the strip. An inactive window never enters menu mode, so this is measured on an active one. With real keys
+(`SendInput`) through the desktop sample's focused WebView2 page, before the change a lone Alt gave `0xc` with the form
+as menu owner, and the next key's keydown (a letter the menu has no use for) went to the menu, which ended menu mode;
+after it, `0x0` throughout and the next key reached the page. A typed Alt+Space opened the form's system menu (`0xc`) both times, and two Esc presses left it. The four keys of
+Alt+Space sent as one `SendInput` batch open nothing, with or without the change (the page sees no Space keydown), so
+a probe types them with gaps, as a person does.
 
 ## Window state, and the DPI rule
 

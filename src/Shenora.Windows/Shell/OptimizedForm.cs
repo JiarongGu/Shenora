@@ -825,9 +825,9 @@ public class OptimizedForm : Form, IAppMaximizable
         }
 
         // A lone Alt or F10, a keyboard SC_KEYMENU with no character, asks for a menu bar this window does not show. The
-        // system's answer is menu mode on the system menu, which a frameless window shows no cue of, and every key goes to
-        // it until Esc. Answered here, as Chromium's own frame answers it; Alt+Space carries its character and still opens
-        // the menu. A menu strip's activation is WinForms', so a window with one is left to it.
+        // system's answer is menu mode on the system menu, which a frameless window shows no cue of, and the next key goes
+        // to it, not the page. Answered here, as Chromium's own frame answers it; Alt+Space carries its character and still
+        // opens the menu. A menu strip's activation is WinForms', so a window with one is left to it.
         if (m.Msg == WM_SYSCOMMAND && ((int)(long)m.WParam & 0xFFF0) == SC_KEYMENU && m.LParam == IntPtr.Zero && !HasMenuStrip())
         {
             m.Result = IntPtr.Zero;
