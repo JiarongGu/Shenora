@@ -238,15 +238,19 @@ at the first list and missed five more breaking changes.
   `ChromiumView`; a session panel is unchanged.
 - **A lone Alt no longer takes a frameless window's keyboard into an invisible system menu.** Alt alone or F10 reaches
   the window as `SC_KEYMENU` with no character, and the system put an active window into menu mode on its system menu,
-  which a frameless window shows no cue of: every key went there until Esc. A frameless `OptimizedForm` now answers it
+  which a frameless window shows no cue of: the next key went there, not to the page. A frameless `OptimizedForm` now answers it
   itself, as Chromium's own frame does; Alt+Space still opens the system menu, and a window with a `MenuStrip` still
   leaves a lone Alt to WinForms, which activates the strip. Measured on an active frameless form with `GetGUIThreadInfo`: flags `0xc` (menu mode, system menu) held until Esc
-  before, none after, and Alt+Space unchanged. The keystroke through a focused web view was not sent here.
+  before, none after, and Alt+Space unchanged. With real keys through the desktop sample's focused web view, a lone Alt
+  left the window in menu mode (`0xc`, the next key lost to it) before and at `0x0` after, the next key reaching the
+  page; a typed Alt+Space opened the system menu both times.
 - **A maximized frameless window can be dragged off its strip.** `START_DRAG` was refused whenever the window was
   maximized, so a page's title bar could not drag a maximized `OptimizedForm` down as a caption does. A real maximize
   now goes to the system's move loop, which restores the window under the pointer; only a maximize the system cannot see
   (`WindowCommandOptions.IsMaximized` or an `IAppMaximizable`'s placement while `WindowState` is Normal) is still
-  refused. A real drag from a maximized window was not run here.
+  refused. Run with the real pointer on the desktop sample at 200 %: a press on the page's strip at the top of the
+  screen and a drag down brought the window off maximized at its windowed size under the pointer within 20 px; before,
+  the press started no move loop and the window stayed maximized.
 
 ## 0.25.0 — 2026-11-04
 

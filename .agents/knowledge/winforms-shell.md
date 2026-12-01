@@ -102,7 +102,7 @@ owner, `IUiDispatcher`) — don't restate it here.
 - **A frameless window answers a lone Alt itself, and only an ACTIVE window shows whether it does.**
   Applies to `OptimizedForm`'s `WM_SYSCOMMAND` handling. A lone Alt or F10 is `SC_KEYMENU` with no
   character; left to the system it puts an active window without a menu bar into menu mode on its system
-  menu, which a frameless window shows no cue of, and every key goes there until Esc. An INACTIVE window
+  menu, which a frameless window shows no cue of, and the next key goes there, not to the page. An INACTIVE window
   never enters menu mode, so a `SendMessage` of it to a test form passes whatever the code does: a test
   pins the window's decision (what reaches `DefWndProc`), and the effect is measured on an activated
   window with `GetGUIThreadInfo` (flags `0xc`, menu mode and system menu, before the fix; `0x0` after).

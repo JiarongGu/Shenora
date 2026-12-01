@@ -203,7 +203,7 @@ public class SystemMenuTests
     }
 
     // A lone Alt (or F10) asks for a menu bar. A frameless window shows none, and the system's answer, on an active
-    // window, was menu mode on an invisible system menu that took every key until Esc. Alt+Space still opens the menu,
+    // window, was menu mode on an invisible system menu that took the next key from the page. Alt+Space still opens the menu,
     // and a framed window, whose caption shows the system's cue, keeps the system's answer. Whether the menu loop runs is
     // measured on an active window in the WinForms probe: an inactive one never enters it.
     [Fact]
