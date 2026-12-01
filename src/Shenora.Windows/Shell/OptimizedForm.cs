@@ -58,8 +58,10 @@ public sealed class OptimizedFormOptions
     /// that would cover it, so the OS routes real mouse input there — which is what buys Windows 11
     /// Snap Layouts on the maximize button.
     /// <para>
-    /// Requires <see cref="FramelessChrome"/> and is inert until rectangles are reported. Pair it
-    /// with <see cref="OptimizedForm.CaptionButtonColors"/>.
+    /// Requires <see cref="FramelessChrome"/>. Until rectangles are reported, the window holds the
+    /// system's own cluster at its top right, at the size the system gives its caption buttons at the
+    /// window's DPI, so a window whose page has not reported yet can still be minimized, maximized and
+    /// closed. Pair it with <see cref="OptimizedForm.CaptionButtonColors"/>.
     /// </para>
     /// </summary>
     public bool NativeCaptionButtons { get; init; }
@@ -82,6 +84,7 @@ public class OptimizedForm : Form, IAppMaximizable
     private const int WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000, WS_MINIMIZEBOX = 0x00020000, WS_MAXIMIZEBOX = 0x00010000,
                       WS_SYSMENU = 0x00080000;
     private const int WM_SIZE = 0x0005, WM_NCCALCSIZE = 0x0083, WM_NCACTIVATE = 0x0086, WM_NCHITTEST = 0x0084;
+    private const int WM_SYSCOMMAND = 0x0112, SC_KEYMENU = 0xF100;
     private const int WPF_RESTORETOMAXIMIZED = 0x0002;
     private const int HTCLIENT = 1, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14;
     // Answering WM_NCHITTEST with HTMAXBUTTON is what makes Windows 11 offer Snap Layouts on a
@@ -109,13 +112,15 @@ public class OptimizedForm : Form, IAppMaximizable
     private bool _placedMaximized;
     // Caption-button regions in CLIENT px. Empty = every message below falls through untouched.
     private CaptionButtonRegion[] _captionButtons = [];
+    // SetCaptionButtons has been called: the system's cluster the window held until then is gone for good.
+    private bool _captionButtonsReported;
     private CaptionButtonKind? _hotCaptionButton;
     private CaptionButtonKind? _pressedCaptionButton;
     // The button a press STARTED on, held until its release; while it is, this form has the mouse capture.
     private CaptionButtonKind? _heldCaptionButton;
     private bool _captionCapture;
     // The cluster's bounding box: what gets cut out of the covering children and what this form
-    // paints. Driven from the REPORTED rects, never guessed — see SetCaptionButtons.
+    // paints. Driven from the reported rects, or the system's own cluster until then — never a guess.
     private Rectangle _captionUnion;
     // Children whose geometry we watch, and the subset we actually gave a region to. Two sets: we
     // must only ever null a region WE set (an app may give its own control one).
@@ -207,7 +212,9 @@ public class OptimizedForm : Form, IAppMaximizable
 
     /// <summary>
     /// Called when the OS changes what it is doing to a caption button (hover in/out, press,
-    /// release). Never called unless <see cref="SetCaptionButtons"/> registered regions.
+    /// release). Never called while the window has no caption-button regions: those
+    /// <see cref="SetCaptionButtons"/> reported, or, with <see cref="OptimizedFormOptions.NativeCaptionButtons"/>,
+    /// the system's cluster it holds until then.
     /// <para>
     /// Only needed when <see cref="OptimizedFormOptions.NativeCaptionButtons"/> is OFF: an app that
     /// draws the buttons itself loses every mouse event in those rectangles to the hit-test, so this
@@ -235,9 +242,9 @@ public class OptimizedForm : Form, IAppMaximizable
     /// <summary>
     /// Tell the window where the caption buttons are, in CLIENT px, so the OS treats them as the real
     /// thing — chiefly so Windows 11 offers Snap Layouts on the maximize button. Pass an empty list
-    /// (the default) to hand every pixel back. With
-    /// <see cref="OptimizedFormOptions.NativeCaptionButtons"/> on, the clipped hole is the UNION of
-    /// these rectangles. Calling it before the handle exists is supported.
+    /// to hand every pixel back. With <see cref="OptimizedFormOptions.NativeCaptionButtons"/> on, the
+    /// clipped hole is the UNION of these rectangles, and the system's own cluster the window holds
+    /// until the first call is gone for good. Calling it before the handle exists is supported.
     /// <para>
     /// ⚠ <b>Re-send it whenever the page's layout changes, and call it on the UI THREAD.</b> The
     /// rectangles are a snapshot, so a stale one silently moves the hit-test off the visible button;
@@ -247,6 +254,26 @@ public class OptimizedForm : Form, IAppMaximizable
     /// </summary>
     /// <param name="regions">The button rectangles; null or empty clears them.</param>
     public void SetCaptionButtons(IReadOnlyList<CaptionButtonRegion>? regions)
+    {
+        _captionButtonsReported = true;
+        PlaceCaptionButtons(regions);
+    }
+
+    /// <summary>
+    /// Until the page reports its own, a window that paints its caption buttons holds them where the system puts its own:
+    /// at the top right, at the size the system gives this window's caption buttons at its DPI. A window whose page is
+    /// slow, or never comes, can then still be minimized, maximized and closed. Followed on each <c>WM_SIZE</c>; left as
+    /// it is while minimized, where the client is empty and the system's report undefined.
+    /// </summary>
+    private void PlaceSystemCaptionButtons()
+    {
+        if (!IsHandleCreated || IsDisposed || !NativeCaptionButtonsEnabled || _captionButtonsReported || IsIconic(Handle)) return;
+        // The system's client rect: at WM_SIZE, WinForms' ClientSize is still the old one.
+        if (!GetClientRect(Handle, out var client)) return;
+        PlaceCaptionButtons(SystemCaptionButtons.Layout(SystemCaptionButtons.Cluster(Handle, DeviceDpi), client.right - client.left));
+    }
+
+    private void PlaceCaptionButtons(IReadOnlyList<CaptionButtonRegion>? regions)
     {
         var previousUnion = _captionUnion;
         _captionButtons = regions is { Count: > 0 } ? [.. regions] : [];
@@ -667,6 +694,20 @@ public class OptimizedForm : Form, IAppMaximizable
         if (IsHandleCreated) ApplyDwmChrome();
     }
 
+    /// <summary>
+    /// The page's theme (<c>SET_THEME</c>): light or dark, and the page's own colours where it sent them. The window keeps
+    /// the colours it was sent last until the page sends others, so the app holds no copy of them. Their alpha is
+    /// ignored: a window's fill and edge are opaque.
+    /// </summary>
+    internal void ApplyPageTheme(bool dark, WindowThemeColors? colors)
+    {
+        if (colors?.Background is { } back) BackColor = Color.FromArgb(255, back);
+        if (colors?.Border is { } edge) _dwmBorderColor = edge;
+        _immersiveDarkMode = dark;
+        _framedThemed = true;
+        if (IsHandleCreated) ApplyDwmChrome();
+    }
+
     /// <inheritdoc />
     protected override CreateParams CreateParams
     {
@@ -689,6 +730,7 @@ public class OptimizedForm : Form, IAppMaximizable
     {
         base.OnHandleCreated(e);
         if (_options.FramelessChrome || _framedThemed) ApplyDwmChrome();
+        PlaceSystemCaptionButtons();
     }
 
     /// <summary>
@@ -767,17 +809,28 @@ public class OptimizedForm : Form, IAppMaximizable
             return;
         }
 
-        // Every maximize, restore and minimize arrives here, whichever route made it.
+        // Every maximize, restore and minimize arrives here, whichever route made it, and every resize.
         if (m.Msg == WM_SIZE)
         {
             base.WndProc(ref m);
             SyncPlacement();
+            PlaceSystemCaptionButtons();
             return;
         }
 
         if (!_options.FramelessChrome)
         {
             base.WndProc(ref m);
+            return;
+        }
+
+        // A lone Alt or F10, a keyboard SC_KEYMENU with no character, asks for a menu bar this window does not show. The
+        // system's answer is menu mode on the system menu, which a frameless window shows no cue of, and every key goes to
+        // it until Esc. Answered here, as Chromium's own frame answers it; Alt+Space carries its character and still opens
+        // the menu. A menu strip's activation is WinForms', so a window with one is left to it.
+        if (m.Msg == WM_SYSCOMMAND && ((int)(long)m.WParam & 0xFFF0) == SC_KEYMENU && m.LParam == IntPtr.Zero && !HasMenuStrip())
+        {
+            m.Result = IntPtr.Zero;
             return;
         }
 
@@ -924,6 +977,20 @@ public class OptimizedForm : Form, IAppMaximizable
         }
 
         base.WndProc(ref m);
+    }
+
+    /// <summary>A menu strip a lone Alt activates, as WinForms finds one: the <see cref="Form.MainMenuStrip"/>, else the
+    /// first <see cref="MenuStrip"/> among the form's controls.</summary>
+    private bool HasMenuStrip()
+    {
+        if (MainMenuStrip is not null) return true;
+        var pending = new Stack<Control>([.. Controls.Cast<Control>()]);
+        while (pending.TryPop(out var control))
+        {
+            if (control is MenuStrip) return true;
+            foreach (Control child in control.Controls) pending.Push(child);
+        }
+        return false;
     }
 
     private static CaptionButtonKind? HitTestToKind(int hitTest) => hitTest switch

@@ -87,7 +87,7 @@ internal static class FormCaption
     /// would drag (as the window commands' <c>START_DRAG</c> refuses it). A real maximize or a snapped window is left
     /// to the system's own loop, as a caption's is.
     /// </summary>
-    public static bool Move(Form form, Point press) => Move(form, press, LeftButtonDown);
+    public static bool Move(Form form, Point press) => Move(form, press, ButtonDown);
 
     internal static bool Move(Form form, Point press, Func<bool> buttonDown)
     {
@@ -111,7 +111,7 @@ internal static class FormCaption
     /// Start the OS size loop from an edge (<paramref name="hitTest"/>: an <c>HT*</c> edge code), at the cursor, while
     /// the button is still down; false, and nothing started, once it is up.
     /// </summary>
-    public static bool Resize(Form form, int hitTest) => Resize(form, hitTest, LeftButtonDown);
+    public static bool Resize(Form form, int hitTest) => Resize(form, hitTest, ButtonDown);
 
     internal static bool Resize(Form form, int hitTest, Func<bool> buttonDown)
     {
@@ -122,8 +122,12 @@ internal static class FormCaption
         return true;
     }
 
-    // Swapped buttons put the primary on the right.
-    private static bool LeftButtonDown() =>
+    /// <summary>
+    /// Whether the primary button is down, which a move or size loop is started only while it is: the system's async key
+    /// state, where swapped buttons put the primary on the right. A test replaces it, since a loop it let start would
+    /// follow the pointer.
+    /// </summary>
+    internal static Func<bool> ButtonDown { get; set; } = () =>
         (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
 
     private static bool IsArranged(nint hwnd)

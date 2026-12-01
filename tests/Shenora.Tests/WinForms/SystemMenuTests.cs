@@ -183,6 +183,71 @@ public class SystemMenuTests
         Assert.Equal(new Point(30, 12), at);
     });
 
+    /// <summary>
+    /// Records each keyboard <c>SC_KEYMENU</c> that reaches the system's default handling, and stops it there: on an
+    /// active window the system's own is a modal menu loop.
+    /// </summary>
+    private sealed class KeyMenuForm(bool frameless) : OptimizedForm(new OptimizedFormOptions { FramelessChrome = frameless })
+    {
+        public readonly List<nint> KeyMenus = [];
+
+        protected override void DefWndProc(ref Message m)
+        {
+            if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == SC_KEYMENU)
+            {
+                KeyMenus.Add(m.LParam);
+                return;
+            }
+            base.DefWndProc(ref m);
+        }
+    }
+
+    // A lone Alt (or F10) asks for a menu bar. A frameless window shows none, and the system's answer, on an active
+    // window, was menu mode on an invisible system menu that took every key until Esc. Alt+Space still opens the menu,
+    // and a framed window, whose caption shows the system's cue, keeps the system's answer. Whether the menu loop runs is
+    // measured on an active window in the WinForms probe: an inactive one never enters it.
+    [Fact]
+    public void A_frameless_window_answers_a_lone_Alt_itself_and_leaves_Alt_Space_to_the_system() => Sta.Run(() =>
+    {
+        using var frameless = new KeyMenuForm(frameless: true) { ShowInTaskbar = false };
+        using var framed = new KeyMenuForm(frameless: false) { ShowInTaskbar = false };
+        _ = frameless.Handle;
+        _ = framed.Handle;
+
+        foreach (var form in new[] { frameless, framed })
+        {
+            SendMessage(form.Handle, WM_SYSCOMMAND, SC_KEYMENU, 0);
+            SendMessage(form.Handle, WM_SYSCOMMAND, SC_KEYMENU, ' ');
+        }
+
+        Assert.Equal([(nint)' '], frameless.KeyMenus);
+        Assert.Equal([0, (nint)' '], framed.KeyMenus);
+    });
+
+    // A menu strip is what a lone Alt is for, and WinForms activates the form's MainMenuStrip, or else the first MenuStrip
+    // among its controls: the frameless chrome leaves the key to it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_frameless_window_with_a_menu_strip_leaves_a_lone_Alt_to_WinForms(bool main) => Sta.Run(() =>
+    {
+        using var form = new KeyMenuForm(frameless: true) { ShowInTaskbar = false };
+        var panel = new Panel();
+        var strip = new MenuStrip();
+        strip.Items.Add("File");
+        panel.Controls.Add(strip);
+        form.Controls.Add(panel);
+        if (main) form.MainMenuStrip = strip;
+        _ = form.Handle;
+
+        SendMessage(form.Handle, WM_SYSCOMMAND, SC_KEYMENU, 0);
+
+        Assert.True(strip.Items[0].Selected || form.KeyMenus.Contains(0),
+            $"the lone Alt reached neither the strip nor the system (selected: {strip.Items[0].Selected}, system: [{string.Join(", ", form.KeyMenus)}])");
+    });
+
+    private const int WM_SYSCOMMAND = 0x0112, SC_KEYMENU = 0xF100;
+
     private static OptimizedForm Frameless()
     {
         var form = new OptimizedForm(new OptimizedFormOptions { FramelessChrome = true })
@@ -209,6 +274,7 @@ public class SystemMenuTests
         return items;
     }
 
+    [DllImport("user32")] private static extern nint SendMessage(nint hwnd, int msg, nint wParam, nint lParam);
     [DllImport("user32")] private static extern nint GetSystemMenu(nint hwnd, bool revert);
     [DllImport("user32")] private static extern uint GetMenuState(nint menu, uint item, uint flags);
     [DllImport("user32", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(nint hwnd, int index);

@@ -442,6 +442,64 @@ public class CaptionButtonTests
         Assert.Null(cover.Region);
     });
 
+    // ── Before the page reports: the system's own cluster ─────────────────────────────────────────
+
+    // A window that paints its buttons holds them where the system puts its own until the page reports its rects, so a
+    // window whose page is slow, or never comes, can still be minimized, maximized and closed, and no app keeps a
+    // constant for it. The page's report replaces it for good, an empty one included.
+    [Fact]
+    public void Painted_buttons_sit_at_the_top_right_at_the_systems_size_until_the_page_reports() => Sta.Run(() =>
+    {
+        using var form = CreateClippingForm();
+        var cover = AddCover(form);
+        var cluster = SystemCaptionButtons.Cluster(form.Handle, form.DeviceDpi);
+        var third = cluster.Width / 3;
+        var middle = cluster.Height / 2;
+        int Right() => form.ClientSize.Width;
+
+        Assert.Equal(HTCLOSE, HitTest(form, Right() - 2, 2));
+        Assert.Equal(HTMAXBUTTON, HitTest(form, Right() - third - third / 2, middle));
+        Assert.Equal(HTMINBUTTON, HitTest(form, Right() - 2 * third - third / 2, middle));
+        Assert.NotEqual(HTMINBUTTON, HitTest(form, Right() - cluster.Width - 2, middle));
+        Assert.NotEqual(HTCLOSE, HitTest(form, Right() - 2, cluster.Height + 2));
+        Assert.False(cover.Region!.IsVisible(new Point(Right() - 2, 2)));
+
+        form.Width += 100;
+        Assert.Equal(HTCLOSE, HitTest(form, Right() - 2, middle));
+
+        form.SetCaptionButtons(Cluster);
+        Assert.Equal(HTCLOSE, HitTest(form, 775, 10));
+        Assert.NotEqual(HTCLOSE, HitTest(form, Right() - 2, middle));
+        form.SetCaptionButtons([]);
+        form.Width += 50;
+        Assert.NotEqual(HTCLOSE, HitTest(form, Right() - 2, middle));
+
+        // A window whose page draws its own buttons gets none: they would steal the page's clicks, and nothing paints them.
+        using var drawn = CreateClippingForm(nativeCaptionButtons: false);
+        Assert.NotEqual(HTCLOSE, HitTest(drawn, drawn.ClientSize.Width - 2, middle));
+    });
+
+    // The cluster is the one the system reports for the window (DWM's caption-button bounds, at its DPI); where it reports
+    // none, three buttons of the system's caption metrics at the window's DPI. Never a constant.
+    [Fact]
+    public void The_default_cluster_is_the_systems_report_or_its_caption_metrics_at_the_windows_DPI()
+    {
+        Assert.Equal(new Size(292, 57), SystemCaptionButtons.Cluster(new Rectangle(596, 0, 292, 57), 192));
+
+        var at100 = SystemCaptionButtons.Cluster(reported: null, 96);
+        var at200 = SystemCaptionButtons.Cluster(reported: null, 192);
+        Assert.True(at100.Width > 0 && at100.Height > 0);
+        Assert.InRange(at200.Width, 2 * at100.Width - 6, 2 * at100.Width + 6);
+        Assert.InRange(at200.Height, 2 * at100.Height - 6, 2 * at100.Height + 6);
+        Assert.Equal(at100, SystemCaptionButtons.Cluster(new Rectangle(0, 0, 0, 0), 96));   // nothing readable
+
+        var laid = SystemCaptionButtons.Layout(new Size(150, 30), clientWidth: 800);
+        Assert.Equal([CaptionButtonKind.Minimize, CaptionButtonKind.Maximize, CaptionButtonKind.Close], laid.Select(b => b.Kind));
+        Assert.Equal(new Rectangle(650, 0, 50, 30), laid[0].Bounds);
+        Assert.Equal(new Rectangle(750, 0, 50, 30), laid[2].Bounds);
+        Assert.Empty(SystemCaptionButtons.Layout(new Size(150, 30), clientWidth: 150));   // no room beside it
+    }
+
     [Fact]
     public void Asking_for_native_buttons_on_a_FRAMED_window_fails_loudly() => Sta.Run(() =>
     {
