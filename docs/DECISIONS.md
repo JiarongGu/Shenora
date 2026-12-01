@@ -162,6 +162,7 @@ docs cite them — so the number is the column to scan.
 | **D101** | PROPOSED: THE KIT TAKES ONE PLAYBACK-HEALTH FIGURE — DROPPED PICTURES, ABSENT WHEN UNKNOWN — AND ONLY WHERE ITS OWN PLAYERS CAN READ IT. |
 | **D102** | PROPOSED: ASK THE ANDROID ENCODER NOT TO REORDER, KEEP THE WRITER'S DROP AS THE BACKSTOP, AND BUILD THE REORDERING WRITER ONLY IF THE LOSS SURVIVES IT. |
 | **D103** | A WINDOWS OR LINUX CHROMIUM APP'S STARTUP SCREEN IS DRAWN BY THE SHIM OR THE STARTER, FROM A STAMP THE BUILD PUTS ON ITS LAUNCHER. |
+| **D104** | A FRAMELESS WEBVIEW2 WINDOW TAKES ITS CAPTION BUTTONS BEFORE THE PAGE FROM THE SYSTEM, AND ITS THEME FROM THE PAGE: NEVER FROM A COPY IN THE APP. |
 
 <!-- decisions-index:end -->
 
@@ -1527,6 +1528,18 @@ docs cite them — so the number is the column to scan.
     screen code as the update launcher's, with the description and PNG appended to its file (an ELF ignores what follows it), and the app's apphost `<App>.App`
     beside it. It stays the parent (the app's status is its status, signals reach the app), which a service manager and a terminal need, and execs the app
     outright where there is nothing to draw. A starter's second process costs a few MB resident for the life of the app; the Windows shim has none.
+
+- **D104 — A FRAMELESS WEBVIEW2 WINDOW TAKES ITS CAPTION BUTTONS BEFORE THE PAGE FROM THE SYSTEM, AND ITS THEME FROM THE PAGE: NEVER FROM A COPY IN THE APP.**
+  An adopting app kept its page's caption cluster (46 × 40 CSS px) and two of its token colours in C#, for the buttons before the page reported
+  and for its theme callback; a change to the page's design then needs a matching change in C#.
+  - **The cluster before the page reports is the system's:** DWM's caption-button bounds for the window at its DPI (`SystemCaptionButtons`), else
+    the system's caption metrics where DWM reports none it can be read by. Rejected: the Chromium shell's shape, the width Windows draws (46 DIPs)
+    with a row height the app declares (`SplashTitleBarOptions.Height`). There the height belongs to a title strip the app composes for its splash
+    to match its page; the WebView2 shell has no such strip, and an option here would be the app's constant again. The cost: where the page's row
+    differs from the system's, the buttons change size as the page reports (the sample's 2.6 × 2 rem is 250 × 64 px against 292 × 57 at 200 %).
+  - **The page's theme carries its colours, and the form keeps the last it was sent** (`SET_THEME`'s `colors`). Rejected for now: persisting that
+    theme so a launch's first paint wears it as well. It would widen `WindowState`, the on-disk record both shells save (D88), so the first paint
+    stays `OptimizedFormOptions.BackColor` until an adopter shows the flash it leaves.
 
 ## Anti-goals — deliberately NOT built
 

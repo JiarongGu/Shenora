@@ -77,7 +77,8 @@ owner, `IUiDispatcher`) — don't restate it here.
   cluster from every covering child, so those pixels become the form's own and its `WM_NCHITTEST`
   finally runs — which is what buys Snap Layouts. Three things this cost to learn: size the hole from
   the UNION of the reported rects, never a constant (the cluster is ~250 physical px at 200%, so a
-  value picked at 100% cuts through the buttons); a window region is relative to the window's top-left
+  value picked at 100% cuts through the buttons) — and before the page reports, from the system's own
+  cluster for the window at its DPI (`SystemCaptionButtons`, D104), not an app's estimate; a window region is relative to the window's top-left
   and SURVIVES a resize, so re-apply it on size/location/`HandleCreated` or the child stays clipped to
   its old size; and clip EVERY covering child, because what is on top changes over a window's life
   (splash → web view → overlays) and naming one leaves the buttons dead for the rest.
@@ -98,6 +99,13 @@ owner, `IUiDispatcher`) — don't restate it here.
   ⚠ The glyphs are Private Use Area codepoints written as `\uXXXX` ESCAPES, never literal characters
   (the CJK-locale mojibake trap). A test now pins that every glyph is a single PUA codepoint, because
   a mangled literal paints an EMPTY button — silently, with a green suite.
+- **A frameless window answers a lone Alt itself, and only an ACTIVE window shows whether it does.**
+  Applies to `OptimizedForm`'s `WM_SYSCOMMAND` handling. A lone Alt or F10 is `SC_KEYMENU` with no
+  character; left to the system it puts an active window without a menu bar into menu mode on its system
+  menu, which a frameless window shows no cue of, and every key goes there until Esc. An INACTIVE window
+  never enters menu mode, so a `SendMessage` of it to a test form passes whatever the code does: a test
+  pins the window's decision (what reaches `DefWndProc`), and the effect is measured on an activated
+  window with `GetGUIThreadInfo` (flags `0xc`, menu mode and system menu, before the fix; `0x0` after).
 - **When the window owns pixels, changing their STATE is not enough — invalidate them.** The hover
   and pressed states flipped, the callback fired, `WM_NCMOUSEMOVE` arrived and `OnPaint` was correct,
   yet the buttons never visibly reacted, because nothing asked for a repaint. It was harmless while

@@ -47,6 +47,17 @@ describe('WindowCommands', () => {
     expect(transport.posted[1]?.payload).toEqual({});
   });
 
+  it('sends the theme with the page colours the window wears, and dark alone without them', () => {
+    const { transport, commands } = createCommands();
+
+    void commands.setTheme(true, { background: '#111316', border: '#383b42' });
+    void commands.setTheme(false);
+
+    expect(transport.posted.map((r) => r.type)).toEqual(['SET_THEME', 'SET_THEME']);
+    expect(transport.posted[0]?.payload).toEqual({ dark: true, colors: { background: '#111316', border: '#383b42' } });
+    expect(transport.posted[1]?.payload).toEqual({ dark: false });
+  });
+
   it('closeSplash asks the shell to lift its splash, with no payload', () => {
     const { transport, commands } = createCommands();
 

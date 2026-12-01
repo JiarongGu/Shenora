@@ -17,6 +17,7 @@ import type {
   CaptionButtonRect,
   CaptionButtonState,
   CaptionButtonColors,
+  WindowThemeColors,
   DropZoneFileDrop,
   InvokeOptions,
   ClipboardContent,
@@ -177,7 +178,7 @@ const EXPECTED_EXPORTS = [
  */
 type ExportedTypeSurface = [
   EventMessage, IpcError, IpcNotification, IpcNotificationBatch, IpcRequest, IpcResponse,
-  CaptionButtonKind, CaptionButtonRect, CaptionButtonState, CaptionButtonColors, DropZoneFileDrop, InvokeOptions,
+  CaptionButtonKind, CaptionButtonRect, CaptionButtonState, CaptionButtonColors, WindowThemeColors, DropZoneFileDrop, InvokeOptions,
   ClipboardContent, ClipboardHandle,
   BackNavigationEvent, BackNavigationResult, BackNavigationHandle,
   AppLifecycleReport, AppLifecycleHandlers,

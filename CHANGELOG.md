@@ -191,6 +191,24 @@ at the first list and missed five more breaking changes.
   `<SelfContained>true</SelfContained>`) carries the .NET runtime beside the app, in `lib\` with
   `ShenoraChromiumPublishFolders`, and the machine then needs no .NET; the kit used to refuse it with a message. The exe
   is still CEF's launcher: the SDK's apphost, which a self-contained build needs, is built and left out of the publish.
+- **The page's theme carries its own colours, and an `OptimizedForm` wears them.** `SET_THEME` takes
+  `colors: { background?, border? }` beside `dark`, each CSS hex (`setTheme(dark, colors)` and `WindowThemeColors` in
+  `@shenora/react`): the window's fill, which shows before the page draws and while it resizes and which the painted
+  caption buttons' fallback colours derive from, and its edge. The form keeps the colours it was sent last, so `dark`
+  alone switches light or dark and keeps them, and an app no longer repeats the page's palette in C# for its theme
+  callback. The route now answers any `OptimizedForm`, a secondary window's included, with or without
+  `WindowCommandOptions.ApplyTheme`, which still runs after the form has taken the theme, for the main window; a plain
+  form still needs the callback. So an `OptimizedForm`'s dark mode now follows the page's `dark` before an app's callback
+  runs, and a framed one's title bar takes it too, where such a page used to get `NO_ROUTE` or only the app's own reading
+  of `dark`. A colour's alpha is ignored. The Chromium shell reads `dark` alone. A launch's first paint, before the page
+  speaks, is still `OptimizedFormOptions.BackColor` (D104).
+- **A window that paints its caption buttons holds the system's own until the page reports.** With
+  `NativeCaptionButtons`, an `OptimizedForm` places minimize, maximize and close at its top right, at the size the system
+  gives the window's caption buttons at its DPI (DWM's caption-button bounds; the system's caption metrics where DWM
+  reports none it can be read by), and follows its width, so it can be minimized and closed behind a splash or a page that
+  never loads. The first `SetCaptionButtons` replaces them for good, an empty list included. An app no longer reports an
+  estimate of its own (the desktop sample's is gone). Measured: 292 × 57 px at 200 % on Windows 11. Where the page's row
+  differs from the system's, the buttons change size as the page reports (D104).
 
 ### Fixed
 
@@ -218,6 +236,17 @@ at the first list and missed five more breaking changes.
   page was gone, whatever the link's `target` and whatever `OnPopupRequested` said. It now takes the popup's route: the app's hook,
   else the user's browser for an http or https address and nothing for any other. This covers the shell's windows and a
   `ChromiumView`; a session panel is unchanged.
+- **A lone Alt no longer takes a frameless window's keyboard into an invisible system menu.** Alt alone or F10 reaches
+  the window as `SC_KEYMENU` with no character, and the system put an active window into menu mode on its system menu,
+  which a frameless window shows no cue of: every key went there until Esc. A frameless `OptimizedForm` now answers it
+  itself, as Chromium's own frame does; Alt+Space still opens the system menu, and a window with a `MenuStrip` still
+  leaves a lone Alt to WinForms, which activates the strip. Measured on an active frameless form with `GetGUIThreadInfo`: flags `0xc` (menu mode, system menu) held until Esc
+  before, none after, and Alt+Space unchanged. The keystroke through a focused web view was not sent here.
+- **A maximized frameless window can be dragged off its strip.** `START_DRAG` was refused whenever the window was
+  maximized, so a page's title bar could not drag a maximized `OptimizedForm` down as a caption does. A real maximize
+  now goes to the system's move loop, which restores the window under the pointer; only a maximize the system cannot see
+  (`WindowCommandOptions.IsMaximized` or an `IAppMaximizable`'s placement while `WindowState` is Normal) is still
+  refused. A real drag from a maximized window was not run here.
 
 ## 0.25.0 — 2026-11-04
 

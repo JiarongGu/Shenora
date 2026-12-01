@@ -72,11 +72,8 @@ public sealed class MainForm : OptimizedForm
             ClosePressed = Color.FromArgb(163, 36, 23),
             CloseGlyphHot = Color.White,
         };
-        // Declare the cluster NOW, so the buttons are live behind the SPLASH — the window must be
-        // closable while the page is still loading (or failing to). The page re-reports the real
-        // rects on its ready handshake; until then these are the host's own estimate of the layout
-        // it knows the page uses. Kept in sync by ReportSplashCaptionButtons on resize.
-        Resize += (_, _) => ReportSplashCaptionButtons();
+        // Until the page reports its rects, the window holds the system's own cluster at its top right, so
+        // the buttons are live behind the SPLASH and a slow or failing page still leaves a closable window.
 
         _splash = new SplashPanel(new SplashPanelOptions { BackColor = Background });
         Controls.Add(_splash);
@@ -346,10 +343,6 @@ public sealed class MainForm : OptimizedForm
                 // which cannot race the page the way a handshake-time reset did. This is the same
                 // per-page-state reset the stream teardown below still has to do by hand.
                 _tickTimer.Start();
-
-                // The page measures its own title bar and reports the real rects from here on, so
-                // the host's splash-time estimate must stop competing with it on resize.
-                _pageOwnsCaptionButtons = true;
                 _ = RunResourceSeamProbesAsync();
 
                 // A live stream belongs to the page that STARTED it, and the handshake means a new
@@ -399,19 +392,6 @@ public sealed class MainForm : OptimizedForm
         Load += OnLoadAsync;
     }
 
-    /// <summary>
-    /// Set once the page has taken over reporting its own caption-button rects. Until then the host
-    /// supplies an estimate so the buttons work behind the splash — after, the host must never
-    /// overwrite the page's real measurement with a guess.
-    /// </summary>
-    private bool _pageOwnsCaptionButtons;
-
-    /// <summary>
-    /// The pre-page caption cluster: three 2.6rem buttons in a 2rem bar at the top right, which is
-    /// the layout <c>App.tsx</c> uses. Duplicated here deliberately and ONLY for the window's first
-    /// moments — without it the splash covers the caption and a slow or failing frontend leaves a
-    /// window the user cannot minimise or close.
-    /// </summary>
     private async Task RunResourceSeamProbesAsync()
     {
         var core = _webView.CoreWebView2;
@@ -457,29 +437,8 @@ public sealed class MainForm : OptimizedForm
         catch (Exception ex) { Console.WriteLine($"MEDIA PLAYER: FAIL - probe threw {ex.GetType().Name}: {ex.Message}"); }
     }
 
-    private void ReportSplashCaptionButtons()
-    {
-        if (_pageOwnsCaptionButtons || !IsHandleCreated || IsDisposed) return;
-        // CSS px -> physical px through the control's own DPI, exactly as WindowCommandModule does
-        // for the page's report; a constant here would be wrong on any scaled display.
-        var scale = DpiHelper.ScaleFromDeviceDpi(DeviceDpi);
-        var w = (int)Math.Round(2.6 * 16 * scale);
-        var h = (int)Math.Round(2.0 * 16 * scale);
-        var right = ClientSize.Width;
-        if (w <= 0 || h <= 0 || right <= 0) return;
-        SetCaptionButtons(
-        [
-            new CaptionButtonRegion(CaptionButtonKind.Minimize, new Rectangle(right - (3 * w), 0, w, h)),
-            new CaptionButtonRegion(CaptionButtonKind.Maximize, new Rectangle(right - (2 * w), 0, w, h)),
-            new CaptionButtonRegion(CaptionButtonKind.Close, new Rectangle(right - w, 0, w, h)),
-        ]);
-    }
-
     private async void OnLoadAsync(object? sender, EventArgs e)
     {
-        // Before anything slow: make the window closable while the splash is up.
-        ReportSplashCaptionButtons();
-
         // Actionable install prompt instead of an obscure EnsureCoreWebView2Async failure.
         if (!WebViewEnvironment.IsRuntimeAvailable())
         {

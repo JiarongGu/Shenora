@@ -29,10 +29,10 @@ public sealed class WindowCommandOptions
     public Func<bool>? IsMaximized { get; init; }
 
     /// <summary>
-    /// When set, the <c>SET_THEME</c> route is enabled: the frontend sends <c>{ dark }</c> on every
-    /// effective-theme change and this callback resyncs the native chrome (DWM border, fill, splash
-    /// colors), which a runtime light↔dark switch otherwise leaves in the old theme. What "dark" means
-    /// stays app-defined.
+    /// Called with <c>dark</c> on each <c>SET_THEME</c>, which the page sends on every effective-theme
+    /// change, for what else of the app's follows the theme (a splash's colours, say). An
+    /// <see cref="OptimizedForm"/> wears the page's theme itself, its colours included, before this
+    /// runs; for any other form, setting this is what enables the route.
     /// </summary>
     public Action<bool>? ApplyTheme { get; init; }
 
@@ -83,7 +83,8 @@ public sealed class WindowCommandOptions
 /// form embedded in the main one (an MDI child) commands the main window. The options describe the main window. Another window
 /// is commanded as itself: an <see cref="OptimizedForm"/> maximizes through its own members and takes its caption buttons,
 /// relative to the page that sent them, and a plain form uses <see cref="Form.WindowState"/> (an
-/// <see cref="IAppMaximizable"/> one its placement); <c>SET_THEME</c> has no route there. A page whose window is gone
+/// <see cref="IAppMaximizable"/> one its placement); its <c>SET_THEME</c> reaches an <see cref="OptimizedForm"/> and has no
+/// route on a plain form, since <see cref="WindowCommandOptions.ApplyTheme"/> is the main window's. A page whose window is gone
 /// commands nothing. A programmatic send commands the main window, unless it runs in work a page's request started,
 /// which is that page's as the request's own continuations are.
 ///
@@ -108,7 +109,8 @@ public sealed class WindowCommandModule : ModuleBase
     /// since the page sees a maximize only as a resize.</summary>
     public const string IsMaximizedType = "IS_MAXIMIZED";
 
-    /// <summary>Route: begin an OS window-move loop (the page's header on mousedown). No payload.</summary>
+    /// <summary>Route: begin an OS window-move loop (the page's header on mousedown), which drags a maximized window off
+    /// its strip as a caption's does. Nothing starts for a maximize the system cannot see, a window's own. No payload.</summary>
     public const string StartDragType = "START_DRAG";
 
     /// <summary>Route: begin an OS resize loop: <c>{ edge }</c> — <c>top</c>, <c>topLeft</c> or
@@ -119,8 +121,12 @@ public sealed class WindowCommandModule : ModuleBase
     /// caption, on its <c>contextmenu</c> event). It answers before the menu opens. No payload.</summary>
     public const string ShowSystemMenuType = "SHOW_SYSTEM_MENU";
 
-    /// <summary>Route: <c>{ dark }</c>. Opt-in — unset <see cref="WindowCommandOptions.ApplyTheme"/>
-    /// answers <c>NO_ROUTE</c>.</summary>
+    /// <summary>
+    /// Route: <c>{ dark, colors? }</c>, the page's theme, with <c>colors: { background?, border? }</c> each a CSS hex
+    /// colour the window wears. An <see cref="OptimizedForm"/> takes it itself and keeps the colours it was sent last;
+    /// then <see cref="WindowCommandOptions.ApplyTheme"/> runs, for the main window. Any other form answers
+    /// <c>NO_ROUTE</c> unless that callback is set, and a colour that is not CSS hex <c>INVALID_PAYLOAD_VALUE</c>.
+    /// </summary>
     public const string SetThemeType = "SET_THEME";
 
     /// <summary>Route: <c>{ buttons }</c>, the caption-button hit rectangles. Opt-in — unset
@@ -155,8 +161,8 @@ public sealed class WindowCommandModule : ModuleBase
     private readonly Target _own;
     private readonly ILogger? _log;
 
-    /// <summary>Window commands over IPC. The two opt-in routes, <c>SET_THEME</c> and <c>SET_CAPTION_BUTTONS</c>,
-    /// answer NO_ROUTE while their callback is unset.</summary>
+    /// <summary>Window commands over IPC. The opt-in routes answer NO_ROUTE while their callback is unset:
+    /// <c>SET_CAPTION_BUTTONS</c>, and <c>SET_THEME</c> for a window that is not an <see cref="OptimizedForm"/>.</summary>
     public WindowCommandModule(WindowCommandOptions options, ILogger<WindowCommandModule>? logger = null)
         : base(logger)
     {
@@ -199,14 +205,17 @@ public sealed class WindowCommandModule : ModuleBase
                 return Task.FromResult<object?>(new { Maximized = window.Maximized() });
 
             case StartDragType:
-                // ⚠ Refused while maximized: a window maximized its own way keeps WindowState.Normal, so
-                // the OS would drag the maximized-size window with stale restore bounds. The page's
-                // header restores first.
                 // Started only while the button is still down: the request arrives after the press, and a loop
                 // started after the release follows the pointer until the next click.
-                if (window.Maximized())
-                    return Done();
-                window.Post(() => FormCaption.Move(form, Cursor.Position));
+                // A real maximize goes to the system's loop, which drags the window off its strip and restores it, as
+                // a caption's drag does. ⚠ Refused for a maximize the system cannot see (the options' IsMaximized, an
+                // IAppMaximizable's placement): its WindowState stays Normal, so the system would drag the maximized
+                // size with stale restore bounds. The page's header restores first there.
+                window.Post(() =>
+                {
+                    if (window.Maximized() && form.WindowState != FormWindowState.Maximized) return;
+                    FormCaption.Move(form, Cursor.Position);
+                });
                 return Done();
 
             case StartResizeType:
@@ -226,9 +235,16 @@ public sealed class WindowCommandModule : ModuleBase
                 window.Queue(() => FormCaption.ShowSystemMenu(form, at));
                 return Done();
 
-            case SetThemeType when window.ApplyTheme is { } applyTheme:
+            case SetThemeType when form is OptimizedForm || window.ApplyTheme is not null:
+                // Read while the payload is the request's.
                 var dark = PayloadHelper.GetOptionalValue<bool?>(request.Payload, "dark") ?? true;
-                window.Post(() => applyTheme(dark));
+                var theme = ParseThemeColors(request.Payload);
+                var applyTheme = window.ApplyTheme;
+                window.Post(() =>
+                {
+                    if (form is OptimizedForm optimized) optimized.ApplyPageTheme(dark, theme);
+                    applyTheme?.Invoke(dark);
+                });
                 return Done();
 
             case SetCaptionButtonsType when window.SetCaptionButtons is { } setCaptionButtons:
@@ -256,8 +272,8 @@ public sealed class WindowCommandModule : ModuleBase
     /// The window a command acts on: the options' own, unless the page that sent it is in another window. There it
     /// is that window, so a <see cref="SecondaryWindows"/> window's close button closes that window rather than the
     /// app's. Such a window is an <see cref="OptimizedForm"/>'s own (its maximize, its placement, its caption
-    /// buttons, over the sending page) or a plain form's; its theme has no route, since what the options' callback
-    /// does is the app's. The window is the page's TOP-LEVEL form, so a page in a form embedded in the main one (an MDI
+    /// buttons, over the sending page, its theme) or a plain form's; the options' theme callback is not called for it,
+    /// since what it does is the app's. The window is the page's TOP-LEVEL form, so a page in a form embedded in the main one (an MDI
     /// child, a <c>TopLevel = false</c> panel) commands the main window. Null when the sending page has no window any
     /// more (it is closing, or its control has been collected).
     /// </summary>
@@ -370,6 +386,19 @@ public sealed class WindowCommandModule : ModuleBase
             regions.Add(new CaptionButtonRegion(kind, new Rectangle(client.X, client.Y, Px(width), Px(height))));
         }
         return regions;
+    }
+
+    /// <summary><c>{ colors: { background?, border? } }</c> as CSS hex; null when there are none.</summary>
+    private static WindowThemeColors? ParseThemeColors(JsonElement? payload)
+    {
+        if (payload is not { ValueKind: JsonValueKind.Object } root || !root.TryGetProperty("colors", out var c)
+            || c.ValueKind != JsonValueKind.Object)
+            return null;
+        return new WindowThemeColors
+        {
+            Background = PayloadHelper.GetOptionalColor(c, "background"),
+            Border = PayloadHelper.GetOptionalColor(c, "border"),
+        };
     }
 
     /// <summary><c>{ colors: { surface, hover, … } }</c> as CSS hex; null when there are none, which clears them.</summary>

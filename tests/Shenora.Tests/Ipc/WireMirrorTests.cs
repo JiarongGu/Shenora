@@ -945,6 +945,7 @@ public class WireMirrorTests
 
         // The colours a page sends, by the host type's own field names.
         AssertMirroredFields(typeof(CaptionButtonColors), "windowCommands.ts", "CaptionButtonColors");
+        AssertMirroredFields(typeof(WindowThemeColors), "windowCommands.ts", "WindowThemeColors");
     }
 
     /// <summary>

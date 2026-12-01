@@ -75,6 +75,7 @@ export {
   type CaptionButtonRect,
   type CaptionButtonState,
   type CaptionButtonColors,
+  type WindowThemeColors,
 } from './windowCommands.js';
 export {
   WindowOrientation,

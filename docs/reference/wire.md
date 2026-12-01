@@ -196,10 +196,10 @@ Frameless chrome drives the real window through these.
 | `WindowCommandModule.ToggleMaximizeType` | `TOGGLE_MAXIMIZE` | Route: maximize if restored, restore if maximized. |
 | `WindowCommandModule.CloseType` | `CLOSE` | Route: close the window (the app's FormClosing logic still runs). |
 | `WindowCommandModule.IsMaximizedType` | `IS_MAXIMIZED` | Route: is it maximized? Answers { maximized } — authoritative for the chrome's glyph, since the page sees a maximize only as a resize. |
-| `WindowCommandModule.StartDragType` | `START_DRAG` | Route: begin an OS window-move loop (the page's header on mousedown). |
+| `WindowCommandModule.StartDragType` | `START_DRAG` | Route: begin an OS window-move loop (the page's header on mousedown), which drags a maximized window off its strip as a caption's does. |
 | `WindowCommandModule.StartResizeType` | `START_RESIZE` | Route: begin an OS resize loop: { edge } — top, topLeft or topRight. |
 | `WindowCommandModule.ShowSystemMenuType` | `SHOW_SYSTEM_MENU` | Route: open the window's system menu at the pointer, as a right click on a caption does (the page's caption, on its contextmenu event). |
-| `WindowCommandModule.SetThemeType` | `SET_THEME` | Route: { dark }. |
+| `WindowCommandModule.SetThemeType` | `SET_THEME` | Route: { dark, colors? }, the page's theme, with colors: { background?, border? } each a CSS hex colour the window wears. |
 | `WindowCommandModule.SetCaptionButtonsType` | `SET_CAPTION_BUTTONS` | Route: { buttons }, the caption-button hit rectangles. |
 | `WindowCommandModule.SetCaptionButtonColorsType` | `SET_CAPTION_BUTTON_COLORS` | Route: { colors? }, the CaptionButtonColors an OptimizedForm paints its caption buttons with, its fields camelCased and each a CSS hex colour. |
 | `WindowCommandModule.CloseSplashType` | `CLOSE_SPLASH` | Route: lift the app's splash, once the page's own state is ready. |

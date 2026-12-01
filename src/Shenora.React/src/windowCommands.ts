@@ -57,6 +57,17 @@ export interface CaptionButtonColors {
   inactiveGlyph?: string;
 }
 
+/**
+ * The page's own colours for the window to wear with its theme ({@link WindowCommands.setTheme}), each a CSS hex colour;
+ * their alpha is ignored. One left out keeps the colour the window has. Mirrors the host's `WindowThemeColors`.
+ */
+export interface WindowThemeColors {
+  /** The page's background: the window's fill, which shows before the page draws and while it resizes. */
+  background?: string;
+  /** The window's 1 px edge (Windows 11). */
+  border?: string;
+}
+
 /** The host's `SHENORA.WINDOW` event names, pinned against it by `WireMirrorTests`. */
 export const WindowEventTypes = {
   /** A {@link CaptionButtonState}, sent to the window's own page. See {@link useCaptionButtonState}. */
@@ -73,7 +84,7 @@ interface WindowRequests {
   START_DRAG: void;
   START_RESIZE: { edge: WindowResizeEdge };
   SHOW_SYSTEM_MENU: void;
-  SET_THEME: { dark: boolean };
+  SET_THEME: { dark: boolean; colors?: WindowThemeColors };
   SET_CAPTION_BUTTONS: { buttons: CaptionButtonRect[] };
   SET_CAPTION_BUTTON_COLORS: { colors?: CaptionButtonColors };
   CLOSE_SPLASH: void;
@@ -133,13 +144,18 @@ export class WindowCommands extends BaseModuleService<WindowRequests> {
   }
 
   /**
-   * Resync the native chrome to the app theme (host `WindowCommandOptions.ApplyTheme`).
+   * Resync the native chrome to the page's theme: light or dark, and the page's own `colors` for the window to wear.
+   * Send it as the page starts and on every theme change. On the WebView2 shell an `OptimizedForm` wears the colours
+   * itself and keeps the last it was sent, so the host holds no copy of the page's palette; then the host's
+   * `WindowCommandOptions.ApplyTheme` runs, if it set one. The Chromium shell's painted caption buttons follow `dark`;
+   * it does not read `colors`.
    *
-   * ⚠ Rejects with `NO_ROUTE` on the WebView2 shell unless the host set `WindowCommandOptions.ApplyTheme` (and always
-   * from a secondary window), and on the Chromium shell unless the window paints its own caption buttons.
+   * ⚠ Rejects with `NO_ROUTE` on the WebView2 shell from a window that is not an `OptimizedForm`, unless the host set
+   * `WindowCommandOptions.ApplyTheme` (the main window only); on the Chromium shell unless the window paints its own
+   * caption buttons; and with `INVALID_PAYLOAD_VALUE` for a colour that is not CSS hex.
    */
-  setTheme(dark: boolean): Promise<void> {
-    return this.send('SET_THEME', { payload: { dark } });
+  setTheme(dark: boolean, colors?: WindowThemeColors): Promise<void> {
+    return this.send('SET_THEME', { payload: colors ? { dark, colors } : { dark } });
   }
 
   /**

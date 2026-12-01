@@ -251,7 +251,19 @@ another window commands that window, as an `OptimizedForm` or a plain form; only
 options' callbacks. The Chromium shell's windows also act on the sending page's own window
 (`ChromiumWindowCommands`), but a send from no page does nothing there, and a window that paints its caption
 buttons has `SET_THEME`. On either shell, a window that paints its caption buttons takes the page's colours
-(`SET_CAPTION_BUTTON_COLORS`); the row's height is the page's rects.
+(`SET_CAPTION_BUTTON_COLORS`); the row's height is the page's rects. Until the page reports them, a WebView2-shell
+`OptimizedForm` that paints its buttons holds the system's own cluster at its top right: the size DWM reports for the
+window's caption buttons (`DWMWA_CAPTION_BUTTON_BOUNDS`, 292 × 57 px at 200 % on Windows 11, measured), or, where DWM
+reports none it can be read by, three of the system's caption metrics at the window's DPI. Not the Chromium strip's
+46 DIPs and declared height: that strip belongs to a splash the app composes to match its page, and the WebView2 shell
+has none (D104). The page's theme is the
+window's too: an `OptimizedForm` takes `SET_THEME` itself, light or dark and the page's `colors` (its fill and its
+edge), and keeps the last it was sent, so the app holds no copy of the page's palette; the Chromium shell reads `dark`.
+
+`START_DRAG` from a maximized window goes to the system's move loop, which drags the window off its strip and
+restores it under the pointer, as a caption's drag does. Only a maximize the system cannot see (an `IAppMaximizable`,
+or the options' `IsMaximized`, with `WindowState` Normal) is refused: the system would drag the maximized size with
+restore bounds it does not have.
 
 **The system menu** is the window's own, whichever way it opens: a page's `SHOW_SYSTEM_MENU`, a right click on a
 Chromium page's drag area, Alt+Space, the taskbar. With the real pointer and keys, a right click (on the WebView2
@@ -268,6 +280,15 @@ things make that true:
   system's items are right for them when it opens the menu itself.
 - **It opens queued, never inline**, unlike `START_DRAG`, whose loop must start while the button is down. The
   menu is a modal loop, and inline it would hold the route's answer until the menu closed.
+
+**A lone Alt is not the system menu's.** Alt alone or F10 reaches a window as `WM_SYSCOMMAND` `SC_KEYMENU` with no
+character, and the system's answer, on an active window with no menu bar, is menu mode on the system menu: the menu
+does not open, a framed window lights its caption icon as the only cue, and every key goes to the menu until Esc.
+A frameless window shows no cue, so a lone Alt seemed to take the keyboard away (`GetGUIThreadInfo` flags `0xc`, menu
+mode and system menu, with the form as menu owner, measured in an adopting app). A frameless `OptimizedForm` answers
+it itself, as Chromium's own frame does; Alt+Space carries its character and opens the menu, and a window with a menu
+strip (its `MainMenuStrip`, or any `MenuStrip` among its controls, as WinForms looks) keeps a lone Alt, since WinForms
+activates the strip. An inactive window never enters menu mode, so this is measured on an active one.
 
 ## Window state, and the DPI rule
 

@@ -8,8 +8,9 @@ namespace Shenora.Tests.WebView2;
 /// <summary>
 /// Route tests over a real (invisible, handle-created) form. Routes that mutate the form post
 /// via BeginInvoke — <c>Application.DoEvents()</c> pumps the queued posts on the test thread.
-/// START_DRAG/START_RESIZE are asserted at the response level only (their posted OS
-/// move/size-loop handoff needs a live interactive window — the sample e2e's subject).
+/// START_DRAG/START_RESIZE never enter the OS move/size loop here (it needs a live interactive window — the sample
+/// e2e's subject): they are asserted at the response level, and START_DRAG's decision to hand off through
+/// <c>FormCaption.ButtonDown</c>, which answers that the button is up.
 /// </summary>
 public class WindowCommandModuleTests
 {
@@ -125,6 +126,51 @@ public class WindowCommandModuleTests
         Assert.False(form.IsDisposed); // the handoff was queued, never run — no modal loop entered
     }
 
+    /// <summary>Stands in for the primary button's state, which the move loop is started only while down, and counts the
+    /// asks; it answers up, so no loop starts.</summary>
+    private sealed class ButtonUp : IDisposable
+    {
+        private readonly Func<bool> _real = FormCaption.ButtonDown;
+        public int Asked;
+
+        public ButtonUp() => FormCaption.ButtonDown = () => { Asked++; return false; };
+
+        public void Dispose() => FormCaption.ButtonDown = _real;
+    }
+
+    // A real maximize has true restore bounds, so the page's drag goes to the system's loop, which drags the window off
+    // its strip and restores it. Only a maximize the system cannot see, the window's own, is refused: the system would
+    // drag the maximized size with stale restore bounds.
+    [Fact]
+    public void A_drag_starts_from_a_real_maximize_and_not_from_a_maximize_the_system_cannot_see() => Sta.Run(() =>
+    {
+        using var form = new OptimizedForm(new OptimizedFormOptions { FramelessChrome = true })
+        {
+            StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(0, 0, 800, 600),
+            ShowInTaskbar = false,
+        };
+        _ = form.Handle;
+        form.Maximize();
+        using var button = new ButtonUp();
+
+        // On the form's thread, as the transport dispatches it: the handoff runs inline.
+        Assert.True(new WindowCommandModule(new WindowCommandOptions { Window = form })
+            .HandleMessageAsync(Request("START_DRAG")).GetAwaiter().GetResult().Success);
+        Assert.Equal(1, button.Asked);
+
+        using var own = new Form { ShowInTaskbar = false };
+        _ = own.Handle;
+        Assert.True(new WindowCommandModule(new WindowCommandOptions { Window = own, IsMaximized = () => true })
+            .HandleMessageAsync(Request("START_DRAG")).GetAwaiter().GetResult().Success);
+        using var placed = new AppMaximizedForm { ShowInTaskbar = false };
+        _ = placed.Handle;
+        Assert.True(new WindowCommandModule(new WindowCommandOptions { Window = placed })
+            .HandleMessageAsync(Request("START_DRAG")).GetAwaiter().GetResult().Success);
+        Application.DoEvents();
+        Assert.Equal(1, button.Asked);
+    });
+
     [Fact]
     public async Task Set_theme_requires_the_seam_and_passes_dark()
     {
@@ -145,6 +191,60 @@ public class WindowCommandModuleTests
         Assert.True(accepted.Success);
         Assert.Equal([false], applied);
     }
+
+    // The page's theme carries its own colours and an OptimizedForm wears them, with no callback, so an app keeps no copy
+    // of the page's palette in C#. The form keeps what the page sent last: a theme with no colours changes light or dark.
+    [Fact]
+    public void An_optimized_form_wears_the_pages_theme_colours_and_keeps_the_last_it_sent() => Sta.Run(() =>
+    {
+        using var form = new OptimizedForm(new OptimizedFormOptions { FramelessChrome = true, BackColor = Color.Black })
+        {
+            ShowInTaskbar = false,
+        };
+        var written = new List<(int Attribute, int Value)>();
+        form.DwmWriteSink = (attribute, value) => written.Add((attribute, value));
+        _ = form.Handle;
+        var module = new WindowCommandModule(new WindowCommandOptions { Window = form });
+        IpcResponse Send(object payload)
+        {
+            var response = module.HandleMessageAsync(Request("SET_THEME", payload)).GetAwaiter().GetResult();
+            Application.DoEvents();
+            return response;
+        }
+
+        written.Clear();
+        Assert.True(Send(new { dark = false, colors = new { background = "#f6f7f8", border = "#d1d3d8" } }).Success);
+        Assert.Equal(Color.FromArgb(0xf6, 0xf7, 0xf8), form.BackColor);
+        Assert.Contains((DWMWA_USE_IMMERSIVE_DARK_MODE, 0), written);
+        Assert.Contains((DWMWA_BORDER_COLOR, 0xd8d3d1), written);   // COLORREF, 0x00BBGGRR
+
+        written.Clear();
+        Assert.True(Send(new { dark = true }).Success);
+        Assert.Equal(Color.FromArgb(0xf6, 0xf7, 0xf8), form.BackColor);
+        Assert.Contains((DWMWA_USE_IMMERSIVE_DARK_MODE, 1), written);
+        Assert.Contains((DWMWA_BORDER_COLOR, 0xd8d3d1), written);
+
+        var bad = Send(new { dark = true, colors = new { background = "white" } });
+        Assert.Equal(IpcErrorCodes.InvalidPayloadValue, bad.Error!.Code);
+        Assert.Equal(Color.FromArgb(0xf6, 0xf7, 0xf8), form.BackColor);
+    });
+
+    // An app's own theme callback still runs, after the form has taken the page's colours.
+    [Fact]
+    public void The_theme_callback_runs_after_the_form_has_taken_the_pages_colours() => Sta.Run(() =>
+    {
+        using var form = new OptimizedForm(new OptimizedFormOptions { FramelessChrome = true }) { ShowInTaskbar = false };
+        _ = form.Handle;
+        Color? backWhenCalled = null;
+        var module = new WindowCommandModule(new WindowCommandOptions { Window = form, ApplyTheme = _ => backWhenCalled = form.BackColor });
+
+        module.HandleMessageAsync(Request("SET_THEME", new { dark = true, colors = new { background = "#111316" } })).GetAwaiter().GetResult();
+        Application.DoEvents();
+
+        Assert.Equal(Color.FromArgb(0x11, 0x13, 0x16), backWhenCalled);
+    });
+
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_BORDER_COLOR = 34;
 
     [Fact]
     public async Task Close_splash_requires_the_seam_and_calls_it()
@@ -507,6 +607,31 @@ public class WindowCommandModuleTests
         Assert.Equal(IpcErrorCodes.NoRoute, response.Error!.Code);
         Assert.Null(applied);
     }
+
+    // An OptimizedForm elsewhere wears its own page's theme; the options' callback is still the main window's alone.
+    [Fact]
+    public void Another_optimized_form_wears_its_pages_theme_without_the_options_callback() => Sta.Run(() =>
+    {
+        using var main = new OptimizedForm(new OptimizedFormOptions { FramelessChrome = true }) { ShowInTaskbar = false };
+        using var other = new OptimizedForm(new OptimizedFormOptions { FramelessChrome = true }) { ShowInTaskbar = false };
+        var page = new Control();
+        other.Controls.Add(page);
+        _ = main.Handle;
+        _ = other.Handle;
+        bool? applied = null;
+        var module = new WindowCommandModule(new WindowCommandOptions { Window = main, ApplyTheme = dark => applied = dark });
+
+        IpcResponse response;
+        using (PageSender.Enter(page))
+            response = module.HandleMessageAsync(Request("SET_THEME", new { dark = true, colors = new { background = "#202124" } }))
+                .GetAwaiter().GetResult();
+        Application.DoEvents();
+
+        Assert.True(response.Success);
+        Assert.Equal(Color.FromArgb(0x20, 0x21, 0x24), other.BackColor);
+        Assert.NotEqual(Color.FromArgb(0x20, 0x21, 0x24), main.BackColor);
+        Assert.Null(applied);
+    });
 
     [Fact]
     public async Task An_optimized_form_elsewhere_maximizes_and_takes_caption_buttons_through_its_own_members()
