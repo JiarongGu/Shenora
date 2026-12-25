@@ -34,6 +34,7 @@ load-bearing at four points, each marked, and the Chromium engine's three steps 
 ```
 C. ChromiumEngine.RunIfSubprocess  ← before everything: CEF's subprocesses exit here
 1. single-instance gate            ← FIRST: before any hook takes an OS lock
+   LaunchTransfer.TryHandOver    ← a staged update waits: the launch goes to the install's launcher, and this process ends (D106)
 2. WinFormsBootstrap.Initialize    ← before any control exists
 C. engine.Start(app)               ← after the process init, before any hook or form
 3. app.Start()                     ← the shared hook sequence, owned by ShenoraApplication
@@ -219,6 +220,10 @@ arguments and working directory to the running instance. `TryAcquire` answers **
   logs it. The launch CEF turned away (CEF's exit code 24) exits quietly from the shell, and fails the engine's
   `Start` with a message that says so. The gate runs before CEF starts, in
   `UseChromium` when the app runs from its layout (D87) and in the runner otherwise, after the subprocess check.
+- **Behind the gate, a launch may go to the install's launcher** (`LaunchTransfer`, D106), in both shells: only one that no running instance took, so
+  that an update closes nothing. [update.md](update.md), "A start that is not the launcher's".
+- **A launch's working directory is the app's folder in a Chromium app on Windows:** CEF's launcher goes there before any code of the kit's (measured), so
+  `SingleInstanceLaunch.WorkingDirectory` says that too.
 
 ## Ended by something else
 

@@ -189,6 +189,7 @@ public sealed class UpdateStage
     {
         ArgumentNullException.ThrowIfNull(manifest);
 
+        var buffer = new byte[HashBuffer];
         foreach (var file in manifest.Files)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -205,12 +206,15 @@ public sealed class UpdateStage
                 return new UpdateStageStatus { Pending = false };
             }
 
-            var actual = await Sha256Async(path, cancellationToken).ConfigureAwait(false);
+            string actual;
+            await using (var stream = OpenToHash(path)) actual = await Sha256Async(stream, buffer, cancellationToken).ConfigureAwait(false);
             if (!string.Equals(actual, file.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 Log($"[Shenora.Engine.Update] Stage corrupt: '{file.Path}' does not match its manifest hash.");
                 return new UpdateStageStatus { Pending = false };
             }
+            KeepExecutable(path);
+            FlushToDisk(path);
         }
 
         // INTRUSION: ApplyAsync overlays the staged TREE, not the manifest, so without this a file
@@ -223,7 +227,9 @@ public sealed class UpdateStage
         if (!StagedManifestIsUsable())
             return new UpdateStageStatus { Pending = false };
 
-        // LAST: the marker's existence is the promise that an applier need not re-check.
+        // LAST: the marker's existence is the promise that an applier need not re-check. The files are on the disk by then (above),
+        // or a power cut could leave a marker over files that were never written past the cache.
+        FlushToDisk(Path.Combine(StagedDirectory, StagedManifestName));
         var status = new UpdateStageStatus
         {
             Pending = true,
@@ -298,8 +304,69 @@ public sealed class UpdateStage
     }
 
     /// <summary>
+    /// What is installed at <paramref name="installRoot"/> and still is what was installed: its baseline, without each file that has gone or
+    /// holds something else. Give it to <see cref="FetchAsync"/> as the installed manifest, and an install that was damaged is mended
+    /// at the next start, by the release it has already or by the next one. With no baseline that can be read it is empty, and the whole release is fetched.
+    /// <para>
+    /// ⚠ It reads every installed file, so call it off the UI thread. A file of the release that the app writes to itself is fetched again
+    /// each time: keep such a file with the app's data.
+    /// </para>
+    /// </summary>
+    public async Task<UpdateManifest> VerifyInstalledAsync(string installRoot, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(installRoot);
+
+        UpdateManifest installed;
+        try
+        {
+            installed = UpdateManifest.Parse(await File.ReadAllTextAsync(ResolveBaselinePath(installRoot), cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log($"[Shenora.Engine.Update] No usable installed manifest ({ex.GetType().Name}): the whole release is to be fetched.");
+            return new UpdateManifest { Version = "", Files = [] };
+        }
+
+        var buffer = new byte[HashBuffer];
+        var whole = new List<ManifestFile>(installed.Files.Count);
+        foreach (var file in installed.Files)
+        {
+            if (ResolveTracked(installRoot, file.Path) is { } path && await IsIntactAsync(path, file.Sha256, buffer, cancellationToken).ConfigureAwait(false)) whole.Add(file);
+            else Log($"[Shenora.Engine.Update] '{file.Path}' is damaged or gone, and is to be fetched again.");
+        }
+        return new UpdateManifest { Version = installed.Version, GeneratedAt = installed.GeneratedAt, Files = whole };
+    }
+
+    private static async Task<bool> IsIntactAsync(string path, string sha256, byte[] buffer, CancellationToken cancellationToken)
+    {
+        FileStream file;
+        try
+        {
+            file = OpenToHash(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Held by another program, or not this user's to read: that says nothing about what it holds, and fetching it again would not end.
+            return ex is not (FileNotFoundException or DirectoryNotFoundException) && File.Exists(path);
+        }
+        await using (file)
+        {
+            try
+            {
+                var actual = await Sha256Async(file, buffer, cancellationToken).ConfigureAwait(false);
+                return string.Equals(actual, sha256, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (IOException) { return false; }   // the disk cannot give it back
+        }
+    }
+
+    /// <summary>
     /// Apply a staged update: overlay it onto <paramref name="installRoot"/>, delete what the new
     /// manifest dropped, and clear the stage.
+    /// <para>
+    /// A stage that can never be applied here is dropped (<see cref="UpdateOutcome.Failure"/> says why), so that the app fetches it again: its
+    /// manifest is unusable, or it lacks a file that this install does not have either, since it lost one or was fetched for another version.
+    /// </para>
     /// <para>
     /// 🔴 <b>Run this from OUTSIDE <paramref name="installRoot"/>, with the app not running</b> (D50).
     /// </para>
@@ -322,29 +389,48 @@ public sealed class UpdateStage
         catch (Exception ex)
         {
             Log($"[Shenora.Engine.Update] The staged manifest could not be read: {ex.GetType().Name}");
+            // Held by another program, which may let go of it.
+            if (ex is IOException or UnauthorizedAccessException) return new UpdateOutcome { Applied = false, Failure = "the staged manifest could not be read" };
+        }
+
+        // While a stage waits the app fetches no other, so one that no later call can apply goes.
+        UpdateOutcome Drop(string why)
+        {
+            Clear();
+            Log($"[Shenora.Engine.Update] The stage is dropped, to be fetched again: {why}.");
+            return new UpdateOutcome { Applied = false, Failure = why };
         }
 
         if (release is null || release.Files.Count == 0)
-        {
-            return new UpdateOutcome
-            {
-                Applied = false,
-                Failure = "the staged manifest is missing or empty, so removals cannot be computed safely",
-            };
-        }
+            return Drop("the staged manifest is missing or empty, so removals cannot be computed safely");
 
         var baselinePath = ResolveBaselinePath(installRoot);
         UpdateManifest installed = new() { Version = "", Files = [] };
+        var baselineKnown = false;
         try
         {
             if (File.Exists(baselinePath))
+            {
                 installed = UpdateManifest.Parse(File.ReadAllText(baselinePath));
+                baselineKnown = true;
+            }
         }
         catch (Exception ex)
         {
             // A first install, or a corrupt baseline. Either way: overlay, remove NOTHING.
             Log($"[Shenora.Engine.Update] No usable installed manifest ({ex.GetType().Name}) — applying without removals.");
         }
+
+        // What differs from this install is what the stage must bring, or two versions end up under a baseline that calls them one. By the
+        // manifests, never by the installed files: a stage dropped for a damaged one would be fetched and dropped for ever.
+        // Computed before anything is written, for a manifest it refuses.
+        var changes = ManifestDiff.Compute(installed, release);
+        var staged = Directory.EnumerateFiles(StagedDirectory, "*", SearchOption.AllDirectories)
+            .Select(file => ManifestDiff.Normalize(Path.GetRelativePath(StagedDirectory, file))).ToHashSet(StringComparer.Ordinal);
+        var lacking = changes.Added.Concat(changes.Updated).FirstOrDefault(file => !staged.Contains(ManifestDiff.Normalize(file.Path))
+            && (baselineKnown || ResolveTracked(installRoot, file.Path) is not { } there || !File.Exists(there)));
+        if (lacking is not null)
+            return Drop($"the stage is not whole, or was fetched for another version than the installed one: it lacks '{lacking.Path}'");
 
         var written = new List<string>();
         foreach (var source in Directory.EnumerateFiles(StagedDirectory, "*", SearchOption.AllDirectories))
@@ -364,7 +450,7 @@ public sealed class UpdateStage
         // again recomputes the same removals from the old baseline. Written first, the baseline already matched the
         // release, so the re-run found nothing to remove and the dropped files stayed for good.
         var removed = new List<string>();
-        foreach (var path in ManifestDiff.Compute(installed, release).Removed)
+        foreach (var path in changes.Removed)
         {
             cancellationToken.ThrowIfCancellationRequested();
             // The BASELINE drives this loop and was itself written from a staged manifest, so a manifest
@@ -533,12 +619,48 @@ public sealed class UpdateStage
         return PathClaims.IsContained(root, full) ? full : null;
     }
 
-    private static async Task<string> Sha256Async(string path, CancellationToken cancellationToken)
+    // A Chromium app is 500 MB, all of which VerifyInstalledAsync reads: in SHA256.HashDataAsync's own reads of 4 KB that took 2.5 s, and in these 0.6.
+    private const int HashBuffer = 1 << 20;
+
+    private static FileStream OpenToHash(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0, useAsync: true);
+
+    private static async Task<string> Sha256Async(FileStream file, byte[] buffer, CancellationToken cancellationToken)
     {
-        await using var stream = File.OpenRead(path);
-        var hash = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
-        return Convert.ToHexStringLower(hash);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        for (int read; (read = await file.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0;) hash.AppendData(buffer, 0, read);
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
+
+    /// <summary>
+    /// Make a staged program one that runs, on Linux and macOS: a download carries no execute permission, and an applier gives the
+    /// installed file the staged one's, so an app updated without this could not be started again. Read from the file (ELF, Mach-O or
+    /// a script's <c>#!</c>) rather than asked of the manifest, which a build on Windows writes with no permissions to put in it.
+    /// </summary>
+    private void KeepExecutable(string path)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        try
+        {
+            Span<byte> start = stackalloc byte[4];
+            using (var file = File.OpenRead(path)) start = start[..file.ReadAtLeast(start, start.Length, throwOnEndOfStream: false)];
+            if (!IsProgram(start)) return;
+            var mode = File.GetUnixFileMode(path);
+            // Whoever may read it may run it, as a build leaves it.
+            var execute = (UnixFileMode)(((int)mode & (int)(UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead)) >> 2);
+            if ((mode & execute) != execute) File.SetUnixFileMode(path, mode | execute);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A volume with no permissions to set (a mounted FAT drive) lets every file run.
+            Log($"[Shenora.Engine.Update] Could not make '{path}' executable: {ex.GetType().Name}");
+        }
+    }
+
+    internal static bool IsProgram(ReadOnlySpan<byte> start) =>
+        start.StartsWith("#!"u8) || start.StartsWith("\u007fELF"u8)
+        || start.StartsWith((ReadOnlySpan<byte>)[0xCF, 0xFA, 0xED, 0xFE])     // Mach-O, 64-bit
+        || start.StartsWith((ReadOnlySpan<byte>)[0xCA, 0xFE, 0xBA, 0xBE]);    // Mach-O, for several architectures
 
     /// <summary>Best effort: a file the apply cannot reopen for writing (read-only, say) is left to the cache.</summary>
     private void FlushToDisk(string path)

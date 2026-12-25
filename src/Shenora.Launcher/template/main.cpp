@@ -1,6 +1,7 @@
 // ───────────────────────────────────────────────────────────────────────────────────────────────────
-// COPY THIS FILE INTO YOUR APP. It is the TEMPLATE half of the launcher; everything it calls is the
-// library half and needs no editing.
+// COPY THIS FILE INTO YOUR APP when you want a launcher of your own: with your icon, a startup screen, or your words for a
+// failure. It is the TEMPLATE half of the launcher; everything it calls is the library half and needs no editing. For
+// your app's NAME alone you need no copy: the stock binary, renamed `Notes.exe`, starts `app/Notes.exe`.
 //
 // The split is not a judgement call — the design doc's §0 measured it. Two sibling apps, no contact,
 // both wrote `updater.cpp` + `dotnet_runtime.cpp` (generic, now this library) against a per-app
@@ -15,14 +16,17 @@
 // in, and this file shows it from the first moment, through an update apply, until the app's first window closes it
 // (the kit's shells do, through IStartupScreen). Without the call there is none and nothing below changes.
 // ───────────────────────────────────────────────────────────────────────────────────────────────────
+#include "shenora/app.hpp"
 #include "shenora/platform.hpp"
 #include "shenora/startup_screen.hpp"
 #include "shenora/updater.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -37,10 +41,18 @@ namespace {
 // ── EDIT THESE ─────────────────────────────────────────────────────────────────────────────────────
 constexpr const char* kAppTitle = "MyApp";              // the title of a failure's message box
 constexpr const char* kAppSubdir = "app";              // Sonora's topology (D50/§2) — keep unless you must
-constexpr const char* kAppExecutable = "MyApp.exe";    // inside {root}/{kAppSubdir}/
+#ifdef _WIN32
+constexpr const char* kAppExecutable = "MyApp.exe";    // inside {root}/{kAppSubdir}/, where no app has this launcher's own name
+#else
+constexpr const char* kAppExecutable = "MyApp";        // an executable has no extension here
+#endif
 constexpr int kRequiredDotnetMajor = 10;
 constexpr const char* kRuntimeMissingMessage =
+#ifdef _WIN32
     "This application needs the .NET 10 desktop runtime.\n"
+#else
+    "This application needs the .NET 10 runtime.\n"
+#endif
     "Install it from https://dotnet.microsoft.com/download and start the app again.";
 // ───────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -141,17 +153,35 @@ int main(int argc, char** argv) {
         return result.attempted && !result.applied ? 1 : 0;
     }
 
-    if (!shenora::dotnet_runtime_present(kRequiredDotnetMajor)) {
+    // After the update, which may have changed what is there.
+    const fs::path app = shenora::installed_app(self, root / kAppSubdir, kAppExecutable);
+    // An app the constants above do not name is called what this file is called.
+    const bool stock = app.filename() != fs::path(kAppExecutable);
+    const std::string title = stock ? shenora::to_utf8(self.extension() == ".exe" ? self.stem() : self.filename()) : kAppTitle;
+
+    if (shenora::needs_installed_dotnet(app) && !shenora::dotnet_runtime_present(kRequiredDotnetMajor)) {
         screen.reset();
-        shenora::show_error(kAppTitle, kRuntimeMissingMessage);
+        log(kRuntimeMissingMessage);
+        shenora::show_error(title, kRuntimeMissingMessage);
         return 3;
     }
 
-    const fs::path app = root / kAppSubdir / kAppExecutable;
     // `--app-root` is the kit's own contract (`AppRootArgument` + `ShenoraPaths`), so the app never has
     // to guess where it was installed. to_utf8, never string(): on Windows that is the ANSI code page, which
     // threw for an install path outside it and mangled one inside it.
     std::vector<std::string> args{ "--app-root", shenora::to_utf8(root) };
+    // In the log too: a launcher started from a desktop has no terminal for show_error to reach, off Windows.
+    const auto notStarted = [&] {
+        const std::string message = "Could not start " + shenora::to_utf8(app);
+#ifdef _WIN32
+        const std::string why;
+#else
+        const std::string why = std::string(": ") + std::strerror(errno);
+#endif
+        log(message + why);
+        shenora::show_error(title, message + why);
+        return 4;
+    };
     // The app closes the screen once its first window is on screen (IStartupScreen, in the kit's shells).
     const bool handedOver = screen && !screen->closed();
     if (handedOver) {
@@ -161,10 +191,7 @@ int main(int argc, char** argv) {
     args.insert(args.end(), forwarded.begin(), forwarded.end());
 
     if (!screen) {
-        if (!shenora::start_detached(app, args)) {
-            shenora::show_error(kAppTitle, "Could not start " + shenora::to_utf8(app));
-            return 4;
-        }
+        if (!shenora::start_detached(app, args)) return notStarted();
         // Return at once. The launcher holds no single-instance lock (the retired update design's §4 is about the
         // OLD APP instance on a restart), so returning now is a choice, not a requirement.
         return 0;
@@ -172,9 +199,10 @@ int main(int argc, char** argv) {
 
     shenora::StartedProcess process;
     if (!shenora::start_watched(app, args, process)) {
+        const int why = errno;   // the screen's end may change it
         screen.reset();
-        shenora::show_error(kAppTitle, "Could not start " + shenora::to_utf8(app));
-        return 4;
+        errno = why;
+        return notStarted();
     }
     // Until the app closes it, the app exits (a second launch it handed over), or the timeout.
     screen->pump_until([&] { return shenora::has_exited(process); }, screenTimeout);

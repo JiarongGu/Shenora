@@ -262,6 +262,103 @@ public class UpdateApplyTests
         // would have "removed".
         Assert.Equal("v1", File.ReadAllText(dir.Combine("app", "app.exe")));
         Assert.Equal("keep me", File.ReadAllText(dir.Combine("app", "libs", "x.dll")));
+        // And it is dropped: an app fetches no other while one waits, so it would have waited for good.
+        Assert.False(stage.GetStatus().Pending);
+    }
+
+    [Fact]
+    public async Task A_stage_that_lost_a_file_since_it_was_verified_is_dropped()
+    {
+        using var dir = TempDir.Create();
+        Install(dir, Manifest("1.0", ("a.dll", "v1"), ("b.dll", "v1")), ("a.dll", "v1"), ("b.dll", "v1"));
+        var stage = StageIn(dir);
+        await StageAsync(stage, Manifest("2.0", ("a.dll", "v2"), ("b.dll", "v2")), ("a.dll", "v2"), ("b.dll", "v2"));
+        File.Delete(Path.Combine(stage.StagedDirectory, "b.dll"));
+
+        var outcome = await stage.ApplyAsync(dir.Combine("app"));
+
+        Assert.False(outcome.Applied);
+        Assert.Contains("b.dll", outcome.Failure, StringComparison.Ordinal);
+        Assert.Equal("v1", File.ReadAllText(dir.Combine("app", "a.dll")));
+        Assert.False(stage.GetStatus().Pending);
+    }
+
+    [Fact]
+    public async Task A_stage_fetched_for_another_version_than_the_installed_one_is_dropped()
+    {
+        // 1.0 fetched what differs in 2.0, and then 3.0 was installed over it by hand: b.dll is in neither the stage nor, as 2.0 has it, the install.
+        using var dir = TempDir.Create();
+        var stage = StageIn(dir);
+        await StageAsync(stage, Manifest("2.0", ("a.dll", "v2"), ("b.dll", "v1")), ("a.dll", "v2"));
+        Install(dir, Manifest("3.0", ("a.dll", "v3"), ("b.dll", "v3")), ("a.dll", "v3"), ("b.dll", "v3"));
+
+        var outcome = await stage.ApplyAsync(dir.Combine("app"));
+
+        Assert.False(outcome.Applied);
+        Assert.Equal("v3", File.ReadAllText(dir.Combine("app", "a.dll")));
+        Assert.False(stage.GetStatus().Pending);
+    }
+
+    // ── An install that was damaged ───────────────────────────────────────────────────────────────
+
+    private sealed class Release(UpdateManifest manifest, Dictionary<string, string> content) : IUpdateSource
+    {
+        public List<string> Fetched { get; } = [];
+        public Task<UpdateManifest> GetManifestAsync(CancellationToken cancellationToken = default) => Task.FromResult(manifest);
+
+        public Task<Stream> OpenAsync(ManifestFile file, CancellationToken cancellationToken = default)
+        {
+            Fetched.Add(file.Path);
+            return Task.FromResult<Stream>(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(content[file.Path])));
+        }
+    }
+
+    [Fact]
+    public async Task A_damaged_install_is_mended_by_the_release_it_already_has()
+    {
+        using var dir = TempDir.Create();
+        (string, string)[] files = [("app.exe", "v1"), ("gone.dll", "v1"), ("libs/cut.dll", "whole"), ("ok.dll", "v1")];
+        var manifest = Manifest("1.0", files);
+        Install(dir, manifest, files);
+        File.Delete(dir.Combine("app", "gone.dll"));
+        File.WriteAllText(dir.Combine("app", "libs", "cut.dll"), "whol\0");   // as long as it was
+        var stage = StageIn(dir);
+        var source = new Release(manifest, files.ToDictionary(one => one.Item1, one => one.Item2));
+
+        var status = await stage.FetchAsync(source, await stage.VerifyInstalledAsync(dir.Combine("app")));
+        var outcome = await stage.ApplyAsync(dir.Combine("app"));
+
+        Assert.True(status.Pending);
+        Assert.True(outcome.Applied, outcome.Failure);
+        Assert.Equal(["gone.dll", "libs/cut.dll"], source.Fetched);
+        foreach (var (path, content) in files) Assert.Equal(content, File.ReadAllText(dir.Combine("app", path)));
+        // Whole again, there is nothing more to fetch.
+        Assert.False((await stage.FetchAsync(source, await stage.VerifyInstalledAsync(dir.Combine("app")))).Pending);
+    }
+
+    [Theory]
+    [InlineData("{ not json")]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task An_install_that_lost_its_baseline_fetches_the_whole_release(string? baseline)
+    {
+        using var dir = TempDir.Create();
+        Install(dir, Manifest("1.0", ("app.exe", "v1")), ("app.exe", "v1"));
+        if (baseline is null) File.Delete(dir.Combine("app", "manifest.json"));
+        else File.WriteAllText(dir.Combine("app", "manifest.json"), baseline);
+
+        Assert.Empty((await StageIn(dir).VerifyInstalledAsync(dir.Combine("app"))).Files);
+    }
+
+    [Fact]
+    public async Task A_file_that_cannot_be_opened_is_not_taken_for_a_damaged_one()
+    {
+        if (!OperatingSystem.IsWindows()) return;   // elsewhere an open file locks nobody out
+        using var dir = TempDir.Create();
+        Install(dir, Manifest("1.0", ("app.exe", "v1")), ("app.exe", "v1"));
+        using var held = new FileStream(dir.Combine("app", "app.exe"), FileMode.Open, FileAccess.Read, FileShare.None);
+
+        Assert.Single((await StageIn(dir).VerifyInstalledAsync(dir.Combine("app"))).Files);
     }
 
     [Fact]

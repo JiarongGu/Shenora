@@ -33,7 +33,7 @@ managed code comes along, and CEF itself only into an app that references `Sheno
    net10.0-windows  net10.0-android  net10.0-ios      ↑   (D81)
             └─────────────────────────────────────────┘   ChromiumView (D83)
 
-   Shenora.Launcher — native, referenced by nothing; a build-time artifact (D50)
+   Shenora.Launcher — native; an app's project references it for its build target alone (D50, D105)
 ```
 
 **There are no optional feature packages — the framework ships as one whole** (D55). `Shenora`

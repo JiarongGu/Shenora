@@ -8,7 +8,9 @@
 #include <tlhelp32.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 
 namespace fs = std::filesystem;
 
@@ -114,6 +116,48 @@ bool stop_process(int pid, int timeout_ms) {
     }
     CloseHandle(process);
     return exited;
+}
+
+int handed_over_by() {
+    const DWORD need = GetEnvironmentVariableA(kHandover, nullptr, 0);
+    if (need == 0) return 0;
+    std::string value(need, '\0');
+    value.resize(GetEnvironmentVariableA(kHandover, value.data(), need));
+    return std::atoi(value.c_str());   // up to the '|'; the folder after it is in the ANSI code page here, and is not read
+}
+
+void flush_to_disk(const fs::path& file) {
+    const HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return;
+    FlushFileBuffers(handle);
+    CloseHandle(handle);
+}
+
+ApplyTurn::ApplyTurn(const fs::path& root) {
+    std::error_code ec;
+    fs::path whole = fs::canonical(root, ec);
+    if (ec) whole = fs::absolute(root, ec);
+    std::wstring text = whole.wstring();
+    CharLowerBuffW(text.data(), static_cast<DWORD>(text.size()));
+    std::uint64_t hash = 14695981039346656037ull;   // FNV-1a: a mutex's name cannot hold a path
+    for (const wchar_t c : text) { hash ^= static_cast<std::uint64_t>(c); hash *= 1099511628211ull; }
+    wchar_t name[64];
+    swprintf_s(name, L"Global\\Shenora.Launcher.%016llx", static_cast<unsigned long long>(hash));
+    const HANDLE mutex = CreateMutexW(nullptr, FALSE, name);
+    if (!mutex) return;   // another user's
+    DWORD got = WaitForSingleObject(mutex, 0);
+    if (got == WAIT_TIMEOUT) {
+        waited_ = true;
+        got = WaitForSingleObject(mutex, INFINITE);
+    }
+    if (got == WAIT_FAILED) { CloseHandle(mutex); return; }
+    mutex_ = mutex;   // WAIT_ABANDONED too: whoever held it is gone
+}
+
+ApplyTurn::~ApplyTurn() {
+    if (!mutex_) return;
+    ReleaseMutex(static_cast<HANDLE>(mutex_));
+    CloseHandle(static_cast<HANDLE>(mutex_));
 }
 
 namespace {

@@ -22,6 +22,7 @@ endif()
 # ── The library ─────────────────────────────────────────────────────────────────────────────────────
 add_library(shenora_launcher STATIC
   src/manifest.cpp
+  src/app.cpp
   src/updater.cpp
   src/platform_win32.cpp
   src/platform_posix.cpp
@@ -78,6 +79,12 @@ else()
   find_path(SHENORA_X11_INCLUDE_DIR X11/extensions/Xrandr.h)
   if(SHENORA_X11_INCLUDE_DIR)
     target_compile_definitions(shenora_launcher PRIVATE SHENORA_HAVE_X11=1)
+    # Named to the compiler, which need not look where CMake found them: zig, given a glibc to build for, leaves /usr/include out.
+    # Through a folder that holds X11 alone, for the rest of /usr/include is the machine's own glibc.
+    set(SHENORA_X11_ONLY "${CMAKE_CURRENT_BINARY_DIR}/x11")
+    file(MAKE_DIRECTORY "${SHENORA_X11_ONLY}")
+    file(CREATE_LINK "${SHENORA_X11_INCLUDE_DIR}/X11" "${SHENORA_X11_ONLY}/X11" SYMBOLIC)
+    target_include_directories(shenora_launcher PRIVATE "${SHENORA_X11_ONLY}")
   endif()
   set_source_files_properties(src/png_stb.cpp PROPERTIES COMPILE_OPTIONS "-w")
 endif()
@@ -86,8 +93,13 @@ endif()
 #
 # Building the template is not a demo — it is what keeps the template compiling. A template nobody
 # builds is a snippet that rots, and this one is the file every adopter starts from.
+# The template, or `ARGN`: another main.cpp made of it.
 function(shenora_launcher_executable name)
-  add_executable(${name} template/main.cpp)
+  set(source template/main.cpp)
+  if(ARGN)
+    set(source ${ARGN})
+  endif()
+  add_executable(${name} ${source})
   target_link_libraries(${name} PRIVATE shenora_launcher)
   if(MSVC)
     target_compile_options(${name} PRIVATE /utf-8 /W4 /WX /permissive-)
@@ -134,9 +146,20 @@ if(SHENORA_LAUNCHER_TESTS)
   shenora_launcher_executable(shenora-launcher-corrupt)
   shenora_launcher_startup_screen(shenora-launcher-corrupt IMAGE "${CMAKE_CURRENT_LIST_DIR}/tests/corrupt.png"
     TIMEOUT_SECONDS 3)
+  # The template edited as an adopter edits it, to ask for a .NET no machine has: what it still starts is an app that needs none.
+  file(READ "${CMAKE_CURRENT_LIST_DIR}/template/main.cpp" TEMPLATE)
+  string(REPLACE "kRequiredDotnetMajor = 10;" "kRequiredDotnetMajor = 99;" EDITED "${TEMPLATE}")
+  if(EDITED STREQUAL TEMPLATE)
+    message(FATAL_ERROR "template/main.cpp no longer has kRequiredDotnetMajor = 10, which this test launcher edits")
+  endif()
+  file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/main-without-dotnet.cpp" CONTENT "${EDITED}" @ONLY)
+  shenora_launcher_executable(shenora-launcher-without-dotnet "${CMAKE_CURRENT_BINARY_DIR}/main-without-dotnet.cpp")
   # The app those launchers start: records its arguments and closes, leaves or ignores the screen.
   add_executable(shenora-fake-app tests/fake_app.cpp)
   target_link_libraries(shenora-fake-app PRIVATE ${CMAKE_DL_LIBS})
+  if(SHENORA_X11_ONLY)
+    target_include_directories(shenora-fake-app PRIVATE "${SHENORA_X11_ONLY}")
+  endif()
   if(MSVC)
     target_compile_options(shenora-fake-app PRIVATE /utf-8 /W4 /WX)
     target_compile_definitions(shenora-fake-app PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv, in a test-only app

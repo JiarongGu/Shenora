@@ -163,6 +163,9 @@ docs cite them — so the number is the column to scan.
 | **D102** | PROPOSED: ASK THE ANDROID ENCODER NOT TO REORDER, KEEP THE WRITER'S DROP AS THE BACKSTOP, AND BUILD THE REORDERING WRITER ONLY IF THE LOSS SURVIVES IT. |
 | **D103** | A WINDOWS OR LINUX CHROMIUM APP'S STARTUP SCREEN IS DRAWN BY THE SHIM OR THE STARTER, FROM A STAMP THE BUILD PUTS ON ITS LAUNCHER. |
 | **D104** | A FRAMELESS WEBVIEW2 WINDOW TAKES ITS CAPTION BUTTONS BEFORE THE PAGE FROM THE SYSTEM, AND ITS THEME FROM THE PAGE: NEVER FROM A COPY IN THE APP. |
+| **D105** | AN APP'S RELEASE IS MADE BY A BUILD TARGET OF THE LAUNCHER'S PACKAGE, AND THE STOCK LAUNCHER KNOWS ITS APP BY ITS OWN NAME. |
+| **D106** | A LAUNCH THAT REACHES THE APP ITSELF GOES BACK TO THE LAUNCHER WHEN AN UPDATE WAITS, AND CLOSES NOTHING. |
+| **D107** | A STAGE IS APPLIED ONLY TO THE INSTALL IT FITS, AND ONE THAT FITS NONE IS DROPPED. |
 
 <!-- decisions-index:end -->
 
@@ -1540,6 +1543,44 @@ docs cite them — so the number is the column to scan.
   - **The page's theme carries its colours, and the form keeps the last it was sent** (`SET_THEME`'s `colors`). Rejected for now: persisting that
     theme so a launch's first paint wears it as well. It would widen `WindowState`, the on-disk record both shells save (D88), so the first paint
     stays `OptimizedFormOptions.BackColor` until an adopter shows the flash it leaves.
+
+- **D105 — AN APP'S RELEASE IS MADE BY A BUILD TARGET OF THE LAUNCHER'S PACKAGE, AND THE STOCK LAUNCHER KNOWS ITS APP BY ITS OWN NAME.**
+  The kit had both ends of an update, the stage and the applier, and nothing that makes the release between them: an app wrote the manifest itself,
+  dug the launcher out of the package, and compiled C++ to give it a name. D56 left open what an adopter's equivalent of the harnesses is; for
+  a desktop release it is this target.
+  - **A target and not a CLI verb** (`shenora release`): the build knows what a tool would have to be told (the RID, the name, the version, the folder,
+    the launcher), and an app of .NET alone needs no Node for it.
+  - **A target asked for by name and not a property that changes `dotnet publish`:** a release goes into a folder that is emptied first, and nobody expects
+    `dotnet publish -o` to empty theirs; and an app that references the package already sees no change.
+  - **The launcher's name is the setting.** Rejected: a file beside the launcher that names the app (one more to lose, and it would be read before
+    anything is verified), and a name stamped into the binary (a signed one could not be). An icon stays compiled in or on the shortcut.
+  - **Whether .NET is needed is read from the installed app, not compiled in:** the same stock binary starts both kinds, and a wrong "missing" keeps an app
+    that would run from starting, so where nothing says so it is started.
+  - ⚠ **The layout is now read by three parties** (the launcher, `ShenoraPaths`, the app's updater): `app/`, `app/manifest.json` and the launcher under the
+    app's name are a contract, like the stage's own names.
+
+- **D106 — A LAUNCH THAT REACHES THE APP ITSELF GOES BACK TO THE LAUNCHER WHEN AN UPDATE WAITS, AND CLOSES NOTHING.**
+  A taskbar pin and a file association name `app/MyApp`, so a person who has only those never started the launcher and never got an update.
+  The app now asks before it starts anything, and the launcher of the install applies the stage and starts it with the same launch.
+  - **In the app, once for both shells, and not in what names the app.** Rejected: `TaskbarIdentity`'s relaunch command, which only a pin made from a
+    running WinForms window has, and which reaches no pin that exists and no file association; and the Chromium shim, native code that would have
+    to know the single instance, on one OS of one shell.
+  - **Behind the single-instance gate.** An app in use takes the launch, as it always did, and its update waits. An update is never a reason to close
+    what a person uses; the launcher's own rule, to close what runs, stays for a person who starts it and for an app that restarts through it.
+  - **No applier in the app.** It runs from the files the update replaces, and a second one beside the launcher would be a second protocol (D50).
+  - 🔴 **Only to a launcher that knows of it, which its file says.** An update never replaces the launcher, and an older one closes whatever runs and
+    applies while another does: four of them started together, as by opening four files, left a mixed tree (measured with 0.25.0's). So an
+    install that came with an older launcher updates as before, until it is installed again.
+
+- **D107 — A STAGE IS APPLIED ONLY TO THE INSTALL IT FITS, AND ONE THAT FITS NONE IS DROPPED. A DAMAGED INSTALL IS MENDED BY FETCHING.**
+  An update that met anything unexpected ended in one of two ways for good: files of two versions under a baseline that called them whole (a stage that had
+  lost a file, or an older one that found a newer version installed by hand), or a stage no start could apply, for which the app never fetched another.
+  - **Fit is read from the two manifests that are there already.** Rejected: naming the install in `ready.json`, which stages made by a released app do
+    not have, and hashing the stage again in the launcher, which would be a second copy of a check at every start and says nothing of the install.
+  - **Whether an install is whole is the app's question, not the launcher's:** the launcher cannot fetch what is missing. So it is one call that
+    leaves the damaged files out of what counts as installed, and no separate repair.
+  - **Rejected for now: going back to the version before when a new one does not start.** The launcher would have to be told that a start went well, and keep a whole
+    version beside the app's; an adopter's harvest decides (D15). Until then a release is unpacked over the install.
 
 ## Anti-goals — deliberately NOT built
 

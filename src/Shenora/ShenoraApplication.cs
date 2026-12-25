@@ -111,6 +111,7 @@ public sealed class ShenoraApplication : IDisposable, IAsyncDisposable
     public static ShenoraApplicationBuilder CreateBuilder(ShenoraApplicationOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        Engine.Update.LaunchTransfer.Arrive();   // before anything of the app's reads a relative path
         var args = options.Args ?? [];
         var baseDirectory = options.BaseDirectory ?? AppContext.BaseDirectory;
 

@@ -30,10 +30,44 @@ std::filesystem::path executable_path();
 /// the same contract `IFileLockInspector.WhoHolds` states on the C# side.
 std::vector<int> processes_using(const std::filesystem::path& root);
 
-/// Ask a process to exit, then wait up to `timeout_ms`. Returns true if it is gone.
+/// Ask a process to exit, then wait up to `timeout_ms`, and end it by force after that. Returns true if it is gone; one that has ended
+/// and waits for a parent that never collects it is.
 bool stop_process(int pid, int timeout_ms);
 
-/// Start `exe` with `args`, detached, and DO NOT wait. The caller may return from main at once.
+/// The variable in which an app that was started without its launcher hands its launch to it, because a stage waits: "<the app's
+/// process id>|<the folder it was started in>". The folder is for the app, once it is started again.
+/// ⚠ The app looks for this NAME in the launcher's file before it hands anything over (`LaunchTransfer`, in C#): a launcher without it
+/// closes whatever runs, and applies while another does.
+constexpr char kHandover[] = "SHENORA_HANDOVER";
+
+/// The process that handed this launch over, or 0 where nobody did.
+int handed_over_by();
+
+/// The one launcher that may apply an update under `root`: the others wait here until it is done. Several start at once when several files
+/// are opened together, and two overlays over each other leave a tree of neither version. It ends with the process that holds it, however
+/// that ends. Where the OS gives none, the launcher goes on without.
+class ApplyTurn {
+public:
+    explicit ApplyTurn(const std::filesystem::path& root);
+    ~ApplyTurn();
+    ApplyTurn(const ApplyTurn&) = delete;
+    ApplyTurn& operator=(const ApplyTurn&) = delete;
+    /// Was another launcher at it when this one came?
+    bool waited() const { return waited_; }
+private:
+#ifdef _WIN32
+    void* mutex_ = nullptr;
+#else
+    int folder_ = -1;
+#endif
+    bool waited_ = false;
+};
+
+/// Have what was written to `file` on the disk itself, past the OS's cache. Best effort: a file that cannot be opened for it is left to the cache.
+void flush_to_disk(const std::filesystem::path& file);
+
+/// Start `exe` with `args`, detached, and DO NOT wait. The caller may return from main at once. False when it did not start,
+/// with `errno` saying why on POSIX: no such file, or no execute permission.
 ///
 /// The launcher holds no single-instance lock: the guard in the retired update design's §4 was about the OLD APP
 /// instance on a restart, so a launcher that stays alive while the app starts (a startup screen) is safe.

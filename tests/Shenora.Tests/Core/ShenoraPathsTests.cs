@@ -27,6 +27,31 @@ public class ShenoraPathsTests
         Assert.Equal(@"C:\MyApp", paths.RootDir);
     }
 
+    // As ShenoraRelease lays it out. The app is in app/, or in app/lib where a Chromium one is published into folders.
+    [Theory]
+    [InlineData("app")]
+    [InlineData("app/lib")]
+    public void An_installed_app_started_without_its_launcher_has_the_same_root(string baseDir)
+    {
+        var root = Directory.CreateTempSubdirectory("shenora-paths-").FullName;
+        try
+        {
+            var app = Path.Combine(root, "app");
+            Directory.CreateDirectory(Path.Combine(app, "lib"));
+            foreach (var file in (string[])["MyApp.exe", "app/MyApp.exe", "app/manifest.json"]) File.WriteAllText(Path.Combine(root, file), "");
+            string Root() => ShenoraPaths.Resolve(baseDirectory: Path.Combine(root, baseDir) + Path.DirectorySeparatorChar, getEnvironmentVariable: Env()).RootDir;
+            Assert.Equal(root, Root());
+
+            // Any folder may be called app: with no launcher beside it, or no release's manifest in it, it is where the app is.
+            File.Move(Path.Combine(root, "MyApp.exe"), Path.Combine(root, "readme.txt"));
+            Assert.Equal(app, Path.TrimEndingDirectorySeparator(Root()));
+            File.Move(Path.Combine(root, "readme.txt"), Path.Combine(root, "MyApp.exe"));
+            File.Delete(Path.Combine(app, "manifest.json"));
+            Assert.Equal(app, Path.TrimEndingDirectorySeparator(Root()));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public void Explicit_root_wins_over_everything()
     {

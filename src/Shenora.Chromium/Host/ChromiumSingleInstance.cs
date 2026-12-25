@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Shenora.Core.Shell;
+using Shenora.Engine.Update;
 
 namespace Shenora.Chromium.Host;
 
@@ -60,6 +61,23 @@ internal sealed class ChromiumSingleInstance
     private Action<SingleInstanceLaunch>? _activated;
     private readonly List<SingleInstanceLaunch> _early = [];
     private bool _released;
+    private bool? _left;
+
+    /// <summary>The install's launcher has this launch: nothing of the app starts in this process.</summary>
+    public bool LeftToLauncher => _left is true;
+
+    /// <summary>
+    /// For a launch the gate let through: hand it to the install's launcher where a staged update waits
+    /// (<see cref="LaunchTransfer"/>), and let the scope go for what the launcher starts. Decided once, before CEF starts, on the
+    /// composing thread. True: this process is done.
+    /// </summary>
+    public bool LeaveToLauncher(SingleInstanceHostOptions? options, ShenoraPaths paths)
+    {
+        if (_left is { } decided) return decided;
+        _left = LaunchTransfer.TryHandOver(paths, soleInstance: options is { Scope: null } && Result is SingleInstanceResult.Acquired, _log);
+        if (LeftToLauncher) Release();
+        return LeftToLauncher;
+    }
 
     /// <summary>What the gate found; null before it ran, or with none.</summary>
     public SingleInstanceResult? Result

@@ -149,6 +149,8 @@ Shenora.slnx
 │   │                                            UpdateManifest/UpdateStage — the staged self-updater
 │   │                                                    with per-file verification
 │   │                                            ZipUpdateSource — the one IUpdateSource the kit ships
+│   │                                            LaunchTransfer — a launch that reached the app itself, back
+│   │                                                    to the launcher where a stage waits (D106)
 │   │                                    Engine/Compression/ namespace Shenora.Engine.Compression —
 │   │                                            getting bytes out of an archive onto disk, SAFELY;
 │   │                                            not update-specific, which is why it is its own area:
@@ -281,7 +283,9 @@ Shenora.slnx
 │   │                                          release matrix builds (win-x64 + linux-x64) into one nupkg
 │   │                                          under runtimes/{rid}/native/, alongside the C++ library
 │   │                                          sources and template under launcher-src/, which an
-│   │                                          adopter builds; the stock binary starts app/MyApp.exe.
+│   │                                          adopter builds; the stock binary starts the app in app/
+│   │                                          that has its own file name. build/ is the ShenoraRelease
+│   │                                          target: an app's release in one command (D105).
 │   │                                          An adopter's launcher may compile in a startup screen
 │   │                                          (cmake/, D94), shown until the app's first window closes it.
 │   │                                          It consumes DOWNLOADED artifacts because the binaries

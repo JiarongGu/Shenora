@@ -9,6 +9,7 @@ using Shenora.Modules.Media;
 using Shenora.Core.Sessions;
 using Shenora.Core.Shell;
 using Shenora.Engine.Files;
+using Shenora.Engine.Update;
 using Shenora.Chromium;
 
 namespace Shenora.Windows;
@@ -220,6 +221,15 @@ internal sealed class WinFormsRunner : IShenoraRunner
                     return;
                 }
             }
+        }
+
+        // Past the gate, so a running instance has taken the launch and no update is a reason to end it; before anything starts. The scope
+        // goes at once: what the launcher starts must find it free.
+        if (LaunchTransfer.TryHandOver(app.Paths, soleInstance: owned && options.SingleInstance?.Scope is null,
+            app.Services.GetService<ILogger<WinFormsRunner>>()))
+        {
+            guard?.Dispose();
+            return;
         }
 
         try

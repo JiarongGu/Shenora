@@ -24,7 +24,7 @@ existing WinForms + WebView2 app over is `docs/ADOPTION.md`. This document is th
 | `Shenora.Windows` | `net10.0-windows`, `net10.0-windows10.0.17763.0` | the WinForms + WebView2 shell | `src/Shenora.Windows/Shenora.Windows.csproj` (references `Shenora` and `Shenora.Chromium`) |
 | `Shenora.Chromium` | `net10.0`, RIDs win/osx/linux × x64/arm64 | the CEF engine (macOS, Linux, and beside WinForms); CEF is fetched at the app's build, pinned in `cef.json` | `src/Shenora.Chromium/Shenora.Chromium.csproj` |
 | `Shenora.Android` / `Shenora.iOS` | `net10.0-android` (min 21) / `net10.0-ios` (min 15) | the MAUI shells, one shared source tree `src/Shenora.Mobile/` (not a package) | `src/Shenora.Android/`, `src/Shenora.iOS/`, `src/Shenora.Mobile/Shenora.Mobile.props` |
-| `Shenora.Launcher` | native, per RID | the C++ launcher; no managed surface | `src/Shenora.Launcher/Shenora.Launcher.csproj` |
+| `Shenora.Launcher` | native, per RID | the C++ launcher, and `build/`: the `ShenoraRelease` target that makes an app's release (D105); no managed surface | `src/Shenora.Launcher/Shenora.Launcher.csproj` |
 | `@shenora/react` (npm) | ESM, peer `react >=18` | the page's bridge, typed clients and hooks | `src/Shenora.React/package.json` |
 | `@shenora/cli` (npm) | node ≥20, bin `shenora` | build-time deploy to devices, reading `shenora.deploy.json` | `src/Shenora.Cli/package.json`, `src/Shenora.Cli/src/config.ts` |
 

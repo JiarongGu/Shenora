@@ -161,7 +161,7 @@ shaped and enough of each to get it working.
 | `Shenora.Chromium.Codecs.win-x64` | NuGet | files only (Windows x64) | **An engine's bytes, referenced beside `Shenora.Chromium` by an app that wants them:** CEF built with H.264, AAC and HEVC, which CEF's standard build leaves out. Its version is CEF's (`154.0.32`), not the kit's, and it comes with no patent licence. |
 | `Shenora.Android` | NuGet | `net10.0-android` | The Android shell: the same IPC envelope over MAUI's `HybridWebView`. |
 | `Shenora.iOS` | NuGet | `net10.0-ios` | The iOS shell, sharing its MAUI half with `Shenora.Android`, plus AVPlayer, Now Playing and Live Activities. |
-| `Shenora.Launcher` | NuGet | native (`win-x64`, `linux-x64`) | The native launcher that applies a staged update before your app starts, for a framework-dependent app, and can show a startup screen until its first window. A self-contained app needs none of it. |
+| `Shenora.Launcher` | NuGet | native (`win-x64`, `linux-x64`) | The native launcher that applies a staged update before your app starts, with a .NET of its own or the machine's, and the build target that makes a release of your project in one command. Built from its sources it can show a startup screen until your app's first window. |
 | `@shenora/react` | npm | ES2022 / ESM · **React ≥ 18** | The page half: bridge, event bus, stores and hooks. |
 | `@shenora/cli` | npm | Node 20+ | **Build-time only, a `devDependency`.** The `shenora` binary that takes a built app onto a simulator, an iPhone or an Android device, with no Xcode project of your own. |
 

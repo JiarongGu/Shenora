@@ -340,6 +340,17 @@ public class UpdateStageTests
         Assert.False(StageIn(dir).GetStatus().Pending);   // the stage is cleared after applying
     }
 
+    [Theory]
+    [InlineData(new byte[] { 0x7F, (byte)'E', (byte)'L', (byte)'F' }, true)]
+    [InlineData(new byte[] { (byte)'#', (byte)'!', (byte)'/', (byte)'b' }, true)]
+    [InlineData(new byte[] { 0xCF, 0xFA, 0xED, 0xFE }, true)]
+    [InlineData(new byte[] { 0xCA, 0xFE, 0xBA, 0xBE }, true)]
+    [InlineData(new byte[] { (byte)'M', (byte)'Z', 0x90, 0 }, false)]
+    [InlineData(new byte[] { (byte)'#' }, false)]
+    [InlineData(new byte[0], false)]
+    public void A_program_is_known_by_how_its_file_begins(byte[] start, bool program) =>
+        Assert.Equal(program, UpdateStage.IsProgram(start));
+
     [Fact]
     public async Task FetchAsync_refuses_an_empty_release_manifest()
     {

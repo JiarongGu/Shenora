@@ -60,7 +60,8 @@ public sealed record ShenoraPathsOptions
 /// <para>
 /// Root resolution order: <see cref="ShenoraPathsOptions.ExplicitRoot"/> (the <c>--app-root</c>
 /// launcher arg) → the root env var → libs-parent detection (exe inside <c>libs/</c> ⇒ parent)
-/// → the base directory itself. Data: the data env var → <see cref="ShenoraPathsOptions.DataDirectory"/> → a
+/// → the base directory itself; and where that is the <c>app/</c> of an installed release, the folder of its launcher, however
+/// the app was started. Data: the data env var → <see cref="ShenoraPathsOptions.DataDirectory"/> → a
 /// macOS bundle's Application Support folder (only when the root is the base directory itself) →
 /// <c>&lt;root&gt;/data</c>.
 /// </para>
@@ -145,9 +146,30 @@ public sealed class ShenoraPaths
         if (opt.ExecutableSubfolders.Any(s => string.Equals(folder, s, StringComparison.OrdinalIgnoreCase))
             && Directory.GetParent(trimmed) is { } parent)
         {
-            return (parent.FullName, true);
+            return (InstalledRoot(parent.FullName) ?? parent.FullName, true);
         }
-        return (baseDir, false);
+        return InstalledRoot(trimmed) is { } installed ? (installed, true) : (baseDir, false);
+    }
+
+    /// <summary>
+    /// The install root over <paramref name="appFolder"/>, where that is the <c>app/</c> an update launcher starts; null where it is not.
+    /// The launcher says so itself (<c>--app-root</c>), and an app started without it (a taskbar pin, which names the running program,
+    /// or a file opened with it) otherwise took <c>app/</c> for the root: its data was another, empty one, and so was its single-instance scope.
+    /// <para>⚠ Known by the release's manifest in it AND a launcher beside it with the name of a file in it: any folder may be called app.</para>
+    /// </summary>
+    private static string? InstalledRoot(string appFolder)
+    {
+        if (!string.Equals(Path.GetFileName(appFolder), "app", StringComparison.OrdinalIgnoreCase)) return null;
+        try
+        {
+            return File.Exists(Path.Combine(appFolder, "manifest.json")) && Directory.GetParent(appFolder) is { } root
+                && root.EnumerateFiles().Any(file => File.Exists(Path.Combine(appFolder, file.Name)))
+                ? root.FullName : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

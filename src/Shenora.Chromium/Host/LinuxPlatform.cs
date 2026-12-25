@@ -75,6 +75,21 @@ internal static class LinuxPlatform
     internal static string ClassOf(string name) =>
         name.Length > 0 && char.IsAsciiLetterLower(name[0]) ? char.ToUpperInvariant(name[0]) + name[1..] : name;
 
+    /// <summary>
+    /// Give the helper back the execute permission an update took from it: an app on 0.25.0 or older stages a file with a download's mode,
+    /// and once updated starts, where its own executable did not change, with a helper Chromium cannot run and no page.
+    /// Best effort: a helper that is someone else's file stays as it is, and Chromium says it could not start it.
+    /// </summary>
+    internal static void KeepExecutable(string helper)
+    {
+        const UnixFileMode run = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+        try
+        {
+            if (File.Exists(helper) && File.GetUnixFileMode(helper) is var mode && (mode & run) == 0) File.SetUnixFileMode(helper, mode | run);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     private static int _prepared;
 
     /// <summary>Once per process, before CEF's first call: the binding's <c>libcef</c> is the library beside the app.</summary>
@@ -82,6 +97,7 @@ internal static class LinuxPlatform
     {
         if (Interlocked.Exchange(ref _prepared, 1) == 1) return;
         if (!File.Exists(Library)) throw new DllNotFoundException($"CEF's library is not beside the app at {Library}.");
+        KeepExecutable(Helper);
         var library = NativeLibrary.Load(Library);
         NativeLibrary.SetDllImportResolver(typeof(LinuxPlatform).Assembly, (name, _, _) => name == "libcef" ? library : 0);
     }

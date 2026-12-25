@@ -218,11 +218,8 @@ internal static class Program
             Root = Path.Combine(root, ".update"),
             Log = AppCallback.Logger(Console.Error.WriteLine),
         });
-        stage.Begin();
-        CopyTree(releaseDir, stage.StagedDirectory);
-        File.WriteAllText(Path.Combine(stage.StagedDirectory, "manifest.json"), manifest.ToJson());
-
-        var status = stage.CommitAsync(manifest).GetAwaiter().GetResult();
+        // Fetched as an app fetches, from streams: a copied tree brought its files' permissions along, which a download has not.
+        var status = stage.FetchAsync(new FolderSource(releaseDir, manifest), new UpdateManifest { Version = "", Files = [] }).GetAwaiter().GetResult();
         if (!status.Pending)
         {
             Console.Error.WriteLine("update-probe: the stage did not become pending.");
@@ -252,6 +249,15 @@ internal static class Program
             });
         }
         return new UpdateManifest { Version = version, Files = files };
+    }
+
+    /// <summary>A release where an app has a download.</summary>
+    private sealed class FolderSource(string folder, UpdateManifest manifest) : IUpdateSource
+    {
+        public Task<UpdateManifest> GetManifestAsync(CancellationToken cancellationToken = default) => Task.FromResult(manifest);
+
+        public Task<Stream> OpenAsync(ManifestFile file, CancellationToken cancellationToken = default) =>
+            Task.FromResult<Stream>(File.OpenRead(Path.Combine(folder, file.Path)));
     }
 
     private static void CopyTree(string from, string to)

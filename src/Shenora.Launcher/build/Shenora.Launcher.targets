@@ -1,0 +1,149 @@
+<Project>
+
+  <!--
+    One command from a project to what its users get, and to what an installed copy updates from:
+
+        dotnet build windows -t:ShenoraRelease -p:Version=1.1.0
+
+    publishes the app and lays the release out in bin/shenora-release/<rid>/:
+
+        MyApp.exe            the update launcher, under the app's name, which is how it knows the app it starts
+        app/                 the publish
+        app/manifest.json    every file of it, with its size and SHA-256
+
+    The folder as a whole is what an installer or an archive carries. app/ is also what an installed copy fetches from, as static files:
+    UpdateStage reads the manifest, takes the files that differ, and the launcher puts them in place at the next start. Made in one step
+    because the manifest is a promise about bytes: a file signed, trimmed or left over after it was written fails every update.
+
+      ShenoraReleaseDir            where to; the default is emptied first, and of another folder only the app/ this made before.
+      ShenoraReleaseApp            the app's name. By default the assembly's, without the `.App` of a Chromium app.
+      ShenoraReleaseLauncher       a launcher of your own, built from launcher-src/: with an icon or a startup screen, or for a RID
+                                   the package has none for. By default the package's stock one.
+      ShenoraReleaseConfiguration  by default Release where the build's is Debug, as `dotnet publish` has it, and else the build's.
+
+    build/ and never buildTransitive/: a release is made of the project that asked for this package.
+  -->
+
+  <!-- The manifest UpdateManifest.Parse and the launcher's parse_manifest read. In the task and not in MSBuild's own GetFileHash, which has
+       no size, and whose items would need JSON made of file names by hand anyway. -->
+  <UsingTask TaskName="ShenoraReleaseManifest" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Folder ParameterType="System.String" Required="true" />
+      <Version ParameterType="System.String" Required="true" />
+      <Count ParameterType="System.Int32" Output="true" />
+      <Bytes ParameterType="System.Int64" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        Func<string, string> quoted = text =>
+        {
+            var json = new StringBuilder("\"");
+            foreach (var c in text)
+            {
+                if (c == '"' || c == '\\') json.Append('\\').Append(c);
+                else if (c < 0x20 || c > 0x7e) json.Append("\\u").Append(((int)c).ToString("x4"));
+                else json.Append(c);
+            }
+            return json.Append('"').ToString();
+        };
+
+        var root = Path.GetFullPath(Folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var files = new List<string>();
+        foreach (var file in Directory.GetFiles(root, "*", SearchOption.AllDirectories)) files.Add(file.Substring(root.Length).Replace(Path.DirectorySeparatorChar, '/'));
+        files.Sort(StringComparer.Ordinal);   // the same release gives the same manifest
+
+        // Manifest paths are compared without regard to case, on every OS: an updater refuses a manifest with both.
+        var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var json2 = new StringBuilder("{\n  \"version\": ").Append(quoted(Version)).Append(",\n  \"files\": [");
+        using (var sha = SHA256.Create())
+        {
+            foreach (var file in files)
+            {
+                if (seen.ContainsKey(file)) { Log.LogError("The app has " + seen[file] + " and " + file + ", which differ in case alone. No update could tell them apart: rename one."); continue; }
+                seen.Add(file, file);
+                using (var stream = File.OpenRead(root + file))
+                {
+                    var hash = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                    json2.Append(Count == 0 ? "\n" : ",\n").Append("    { \"path\": ").Append(quoted(file)).Append(", \"size\": ").Append(stream.Length)
+                        .Append(", \"sha256\": \"").Append(hash).Append("\" }");
+                    Bytes += stream.Length;
+                }
+                Count++;
+            }
+        }
+        if (!Log.HasLoggedErrors) File.WriteAllText(root + "manifest.json", json2.Append("\n  ]\n}\n").ToString(), new UTF8Encoding(false));
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="ShenoraRelease">
+    <PropertyGroup>
+      <_ShenoraReleaseRid>$(RuntimeIdentifier)</_ShenoraReleaseRid>
+      <_ShenoraReleaseRid Condition="'$(_ShenoraReleaseRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_ShenoraReleaseRid>
+      <_ShenoraReleaseExe Condition="$(_ShenoraReleaseRid.StartsWith('win'))">.exe</_ShenoraReleaseExe>
+      <!-- `win10-x64` is a win-x64 too. -->
+      <_ShenoraReleaseStock Condition="$(_ShenoraReleaseRid.StartsWith('win')) and $(_ShenoraReleaseRid.EndsWith('-x64'))">win-x64</_ShenoraReleaseStock>
+      <_ShenoraReleaseStock Condition="'$(_ShenoraReleaseRid)' == 'linux-x64'">linux-x64</_ShenoraReleaseStock>
+      <_ShenoraReleaseLauncher>$(ShenoraReleaseLauncher)</_ShenoraReleaseLauncher>
+      <_ShenoraReleaseLauncher Condition="'$(_ShenoraReleaseLauncher)' == '' and '$(_ShenoraReleaseStock)' != ''">$(MSBuildThisFileDirectory)../runtimes/$(_ShenoraReleaseStock)/native/shenora-launcher$(_ShenoraReleaseExe)</_ShenoraReleaseLauncher>
+
+      <_ShenoraReleaseName>$(ShenoraReleaseApp)</_ShenoraReleaseName>
+      <_ShenoraReleaseName Condition="'$(_ShenoraReleaseName)' == ''">$(AssemblyName)</_ShenoraReleaseName>
+      <!-- A Chromium app's assembly is <App>.App, and what is started is <App>. -->
+      <_ShenoraReleaseName Condition="'$(ShenoraReleaseApp)' == '' and '$(ShenoraChromiumLayout)' == 'true' and $(AssemblyName.EndsWith('.App'))">$([System.IO.Path]::GetFileNameWithoutExtension('$(AssemblyName)'))</_ShenoraReleaseName>
+
+      <_ShenoraReleaseDir Condition="'$(ShenoraReleaseDir)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseOutputPath)', 'shenora-release', '$(_ShenoraReleaseRid)'))</_ShenoraReleaseDir>
+      <_ShenoraReleaseDir Condition="'$(ShenoraReleaseDir)' != ''">$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(ShenoraReleaseDir)'))</_ShenoraReleaseDir>
+      <_ShenoraReleaseConfiguration>$(ShenoraReleaseConfiguration)</_ShenoraReleaseConfiguration>
+      <_ShenoraReleaseConfiguration Condition="'$(_ShenoraReleaseConfiguration)' == '' and '$(Configuration)' == 'Debug'">Release</_ShenoraReleaseConfiguration>
+      <_ShenoraReleaseConfiguration Condition="'$(_ShenoraReleaseConfiguration)' == ''">$(Configuration)</_ShenoraReleaseConfiguration>
+
+      <!-- What says that an app/ is one this made, and may be deleted: the manifest, by its content, for a web app has a manifest.json too. -->
+      <_ShenoraReleaseWas Condition="Exists('$(_ShenoraReleaseDir)app/manifest.json')">$([System.IO.File]::ReadAllText('$(_ShenoraReleaseDir)app/manifest.json'))</_ShenoraReleaseWas>
+      <_ShenoraReleaseInner>PublishDir=$(_ShenoraReleaseDir)app/;Configuration=$(_ShenoraReleaseConfiguration);_IsPublishing=true;NoBuild=false</_ShenoraReleaseInner>
+    </PropertyGroup>
+
+    <Error Condition="'$(_ShenoraReleaseLauncher)' == ''"
+           Text="Shenora.Launcher has no launcher for $(_ShenoraReleaseRid): the package's are for win-x64 and linux-x64. One of your own, built from its launcher-src/, goes in ShenoraReleaseLauncher. (On macOS the launcher does not run at all.)" />
+    <Error Condition="!Exists('$(_ShenoraReleaseLauncher)')" Text="There is no launcher at $(_ShenoraReleaseLauncher)." />
+    <Error Condition="'$(ShenoraReleaseDir)' != '' and Exists('$(_ShenoraReleaseDir)app') and !$(_ShenoraReleaseWas.Contains('&quot;sha256&quot;'))"
+           Text="$(_ShenoraReleaseDir)app is there already, with no manifest of a release in it. It is not deleted: remove it yourself if it is an unfinished release, or set ShenoraReleaseDir to another folder." />
+
+    <!-- Emptied, or a file the app no longer has would be in the manifest, and in every install, for good. -->
+    <RemoveDir Condition="'$(ShenoraReleaseDir)' == ''" Directories="$(_ShenoraReleaseDir)" />
+    <RemoveDir Condition="'$(ShenoraReleaseDir)' != ''" Directories="$(_ShenoraReleaseDir)app" />
+
+    <!-- A publish of its own into app/: everything that runs after Publish, the Chromium layout or a signing step of the app's, has run
+         by the time this returns. The second call is of the same build, and only reads from it: a version may be computed by a target. -->
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Publish" Properties="$(_ShenoraReleaseInner)" />
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="_ShenoraReleaseVersion" Properties="$(_ShenoraReleaseInner)">
+      <Output TaskParameter="TargetOutputs" PropertyName="_ShenoraReleaseVersion" />
+    </MSBuild>
+
+    <Error Condition="!Exists('$(_ShenoraReleaseDir)app/$(_ShenoraReleaseName)$(_ShenoraReleaseExe)')"
+           Text="The publish has no $(_ShenoraReleaseName)$(_ShenoraReleaseExe), which the launcher would start. Set ShenoraReleaseApp to the name of the app's executable." />
+    <Error Condition="Exists('$(_ShenoraReleaseDir)app/manifest.json')"
+           Text="The app publishes a manifest.json of its own at its root, where the updater keeps the release's. Move it into a folder." />
+
+    <ShenoraReleaseManifest Folder="$(_ShenoraReleaseDir)app" Version="$(_ShenoraReleaseVersion)">
+      <Output TaskParameter="Count" PropertyName="_ShenoraReleaseCount" />
+      <Output TaskParameter="Bytes" PropertyName="_ShenoraReleaseBytes" />
+    </ShenoraReleaseManifest>
+
+    <Copy SourceFiles="$(_ShenoraReleaseLauncher)" DestinationFiles="$(_ShenoraReleaseDir)$(_ShenoraReleaseName)$(_ShenoraReleaseExe)" />
+    <!-- A package keeps no permission. -->
+    <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows')) and '$(_ShenoraReleaseExe)' == ''" Command="chmod 755 &quot;$(_ShenoraReleaseDir)$(_ShenoraReleaseName)&quot;" />
+    <Warning Condition="$([MSBuild]::IsOSPlatform('Windows')) and '$(_ShenoraReleaseExe)' == ''"
+             Text="This $(_ShenoraReleaseRid) release was made on Windows, which keeps no permission to run a file. An update from it is fine; an archive or an installer of it has to give that to $(_ShenoraReleaseName) and to the programs in app/, or be made on Linux." />
+
+    <Message Importance="high" Text="$(_ShenoraReleaseName) $(_ShenoraReleaseVersion) -> $(_ShenoraReleaseDir) ($(_ShenoraReleaseCount) files, $([MSBuild]::Divide($(_ShenoraReleaseBytes), 1048576).ToString('F1')) MB)" />
+  </Target>
+
+  <Target Name="_ShenoraReleaseVersion" Returns="$(Version)" />
+
+</Project>

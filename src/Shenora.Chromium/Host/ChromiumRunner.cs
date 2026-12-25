@@ -38,6 +38,7 @@ internal sealed unsafe class ChromiumRunner(ChromiumHostOptions options, CefUiDi
         ArgumentNullException.ThrowIfNull(app);
         var isDevelopment = IsDevelopment(options, app.Environment);
         var single = ChromiumSingleInstance.Process;
+        if (single.LeftToLauncher) return;   // as the app was composed; the scope is let go
         // A launch UseChromium's gate already turned away started no CEF, and touches none now.
         ChromiumApp? cefApp = null;
         if (!ChromiumEarlyStart.Process.HasStarted && single.Result is not SingleInstanceResult.AlreadyRunning)
@@ -55,6 +56,8 @@ internal sealed unsafe class ChromiumRunner(ChromiumHostOptions options, CefUiDi
             // it did not start when the gate turned it away.
             cefApp ??= new ChromiumApp(() => Started(app, isDevelopment), relaunched: single.Relaunched);
         }
+        // Here where UseChromium did not ask: a splash card, an app that is not run from its layout, a launch in an ended instance's place.
+        if (single.LeaveToLauncher(options.SingleInstance, app.Paths)) return;
         if (single.Result is SingleInstanceResult.Unverified)
             AppCallback.Log(log, () => "[Shenora.Chromium] The single-instance gate could not tell whether another instance runs; this one starts unguarded",
                 LogLevel.Warning);

@@ -101,8 +101,8 @@ public sealed class ManifestDiff
     public IReadOnlyList<ManifestFile> Updated { get; }
 
     /// <summary>
-    /// Installed but not in the release — delete. <b>Tracked paths only, never a directory sweep:</b>
-    /// user data lives in the same tree.
+    /// Installed but not in the release — delete, as the installed manifest spells them. <b>Tracked paths only, never a
+    /// directory sweep:</b> user data lives in the same tree.
     /// </summary>
     public IReadOnlyList<string> Removed { get; }
 
@@ -137,12 +137,14 @@ public sealed class ManifestDiff
             else if (!string.Equals(current.Sha256, file.Sha256, StringComparison.OrdinalIgnoreCase)) updated.Add(file);
         }
 
-        var removed = installedByPath.Keys.Where(path => !releaseByPath.ContainsKey(path)).ToList();
+        // The manifest's own spelling, never the key: a lower-cased path names no file where case counts, so on Linux
+        // ApplyAsync left every dropped `MyApp.dll` in place and said nothing.
+        var removed = installedByPath.Where(one => !releaseByPath.ContainsKey(one.Key)).OrderBy(one => one.Key, StringComparer.Ordinal)
+            .Select(one => one.Value.Path).ToList();
 
         // Ordered so two runs over the same inputs match: dictionary enumeration order is not a contract.
         added.Sort(ByPath);
         updated.Sort(ByPath);
-        removed.Sort(StringComparer.Ordinal);
         return new ManifestDiff(added, updated, removed);
     }
 

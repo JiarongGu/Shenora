@@ -150,6 +150,16 @@ public class ManifestDiffTests
     }
 
     [Fact]
+    public void A_removal_is_named_as_the_installed_manifest_spells_it()
+    {
+        // Lower-cased, it named no file where case counts, and the apply left it in place without a word.
+        var diff = ManifestDiff.Compute(Manifest(File("Libs/Zed.dll", "aaa"), File("App.Gone.dll", "bbb"), File("keep.dll", "ccc")),
+            Manifest(File("KEEP.dll", "ccc")));
+
+        Assert.Equal(["App.Gone.dll", "Libs/Zed.dll"], diff.Removed);
+    }
+
+    [Fact]
     public void A_duplicate_path_is_loud_rather_than_last_wins()
     {
         // Last-wins would make the changeset depend on list order — a bug that reproduces only on

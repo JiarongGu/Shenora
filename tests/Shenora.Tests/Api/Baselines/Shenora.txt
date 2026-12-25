@@ -1592,6 +1592,8 @@ sealed class Shenora.Engine.RetryPolicy
 interface Shenora.Engine.Update.IUpdateSource
   public abstract System.Threading.Tasks.Task<Shenora.Engine.Update.UpdateManifest> GetManifestAsync(System.Threading.CancellationToken cancellationToken = default)
   public abstract System.Threading.Tasks.Task<System.IO.Stream> OpenAsync(Shenora.Engine.Update.ManifestFile file, System.Threading.CancellationToken cancellationToken = default)
+static class Shenora.Engine.Update.LaunchTransfer
+  public static bool TryHandOver(Shenora.ShenoraPaths paths, bool soleInstance, Microsoft.Extensions.Logging.ILogger? log = null)
 sealed class Shenora.Engine.Update.ManifestDiff
   public System.Collections.Generic.IReadOnlyList<Shenora.Engine.Update.ManifestFile> Added { get; }
   public System.Collections.Generic.IReadOnlyList<Shenora.Engine.Update.ManifestFile> Updated { get; }
@@ -1618,6 +1620,7 @@ sealed class Shenora.Engine.Update.UpdateOutcome
 sealed class Shenora.Engine.Update.UpdateStage
   public .ctor(Shenora.Engine.Update.UpdateStageOptions options)
   public Shenora.Engine.Update.UpdateStageStatus GetStatus()
+  public System.Threading.Tasks.Task<Shenora.Engine.Update.UpdateManifest> VerifyInstalledAsync(string installRoot, System.Threading.CancellationToken cancellationToken = default)
   public System.Threading.Tasks.Task<Shenora.Engine.Update.UpdateOutcome> ApplyAsync(string installRoot, System.Threading.CancellationToken cancellationToken = default)
   public System.Threading.Tasks.Task<Shenora.Engine.Update.UpdateStageStatus> CommitAsync(Shenora.Engine.Update.UpdateManifest manifest, System.Threading.CancellationToken cancellationToken = default)
   public System.Threading.Tasks.Task<Shenora.Engine.Update.UpdateStageStatus> FetchAsync(Shenora.Engine.Update.IUpdateSource source, Shenora.Engine.Update.UpdateManifest installed, System.Threading.CancellationToken cancellationToken = default)

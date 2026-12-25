@@ -3,6 +3,7 @@
 // second launch that handed itself over); "stay" — runs until the harness writes stop.txt (the timeout case);
 // "destroy" (X11 only) — destroys the window outright, as a window manager or xdotool can, rather than asking;
 // "kill" (X11 only) — kills the launcher's X connection (XKillClient), as a window manager's force-close does.
+// SHENORA_FAKE_ARGS names a folder that gets the arguments of each one started, in a file called after its process.
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -17,6 +18,7 @@
 #else
 #include <X11/Xlib.h>
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 int main(int argc, char** argv) {
@@ -29,6 +31,16 @@ int main(int argc, char** argv) {
             args << argv[i] << '\n';
             if (std::string(argv[i]) == "--startup-screen" && i + 1 < argc) window = argv[i + 1];
         }
+    }
+    // Of several started at once, each its own file.
+    if (const char* each = std::getenv("SHENORA_FAKE_ARGS")) {
+#ifdef _WIN32
+        const auto pid = GetCurrentProcessId();
+#else
+        const auto pid = getpid();
+#endif
+        std::ofstream args(std::string(each) + "/" + std::to_string(pid) + ".txt");
+        for (int i = 1; i < argc; ++i) args << argv[i] << '\n';
     }
     const char* mode = std::getenv("SHENORA_FAKE_APP");
     const std::string m = mode ? mode : "exit";

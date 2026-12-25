@@ -46,17 +46,22 @@ struct ApplyResult {
 /// The order mirrors `UpdateStage.ApplyAsync` exactly, because the two must agree about what a
 /// half-applied tree looks like:
 ///   1. marker present?                → no: nothing staged, not a failure
-///   2. read `staged/manifest.json`    → missing/empty/unreadable: REFUSE. Removals are
+///   2. read `staged/manifest.json`    → missing/empty/malformed: REFUSE. Removals are
 ///                                       "installed minus release", so an unreadable release manifest
 ///                                       would delete every tracked path INCLUDING what was just
 ///                                       overlaid, turning a successful copy into a corrupt install.
 ///                                       This is the guard one donor had and the other did not (§4).
-///   3. read the installed baseline    → absent is fine: overlay, remove nothing.
-///   4. close lingering app processes  → §4, and skip our own pid.
-///   5. overlay staged → app           → `manifest.json` excluded; it is written explicitly in 6.
-///   6. write the new baseline
-///   7. remove TRACKED paths only      → never a directory sweep: user data lives in the same tree.
-///   8. clear the stage
+///   3. read the installed baseline    → absent is fine: overlay, remove nothing. A file of the release that is neither staged nor
+///                                       installed as the release has it: REFUSE. The stage lost it, or is of another install.
+///      A stage refused in 2 or 3 is refused for good, so it is DROPPED: while it waits, the app fetches no other.
+///   4. close lingering app processes  → §4, and skip our own pid. For a launch the app handed over (`handed_over_by`) none is
+///                                       closed: they are waited for, and one that stays leaves the update for a later start.
+///   5. overlay staged → app           → `manifest.json` excluded; it is written explicitly in 7. What an overlay that was cut short had
+///                                       replaced is put back first, so that a failure here leaves the installed version whole.
+///   6. remove TRACKED paths only      → never a directory sweep: user data lives in the same tree.
+///   7. write the new baseline
+///   8. clear the stage, with everything written on the disk by then
+/// One launcher at a time (`ApplyTurn`): the next finds nothing staged.
 ApplyResult apply_pending_update(const ApplyOptions& options);
 
 }  // namespace shenora

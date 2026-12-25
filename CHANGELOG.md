@@ -43,9 +43,32 @@ at the first list and missed five more breaking changes.
   throws rejects with `NO_TRANSPORT` too, where the raw error used to come through.
 - **`SessionController.NavigateAsync` returns a `Task<SessionPageState>`**, where it was a `Task`. Code that awaits it compiles
   unchanged; an assembly built against the old one needs a rebuild.
+- **`Shenora.Launcher`'s stock Linux binary starts `app/MyApp`**, where it started `app/MyApp.exe`, and so does its `main.cpp`
+  as it ships. Only an app that was given that name for the binary's sake renames its executable; a launcher you built with a
+  name of your own is unchanged.
 
 ### Added
 
+- **One command makes an app's release, on Windows and Linux: `dotnet build <project> -t:ShenoraRelease -p:Version=1.1.0`**, for a project that
+  references `Shenora.Launcher` (with `ExcludeAssets="native"`, so the launcher stays out of the app). It publishes the app and leaves
+  `MyApp.exe`, the update launcher under the app's name, beside `app/` with the app and `app/manifest.json`, the hash of its every file.
+  The folder is what you hand out, and its `app/`, served as static files, is what an installed copy updates from; until now each
+  app wrote that manifest itself. `ShenoraReleaseDir`, `ShenoraReleaseApp`, `ShenoraReleaseLauncher` (a launcher you built) and `ShenoraReleaseConfiguration`
+  change it. [Step 6 of the new app](docs/guides/new-app.md) is the whole of it, with the code that fetches a release.
+- **`Shenora.Launcher`'s stock binary starts an app of any name**: the one in `app/` that has the launcher's own file name, so `Notes.exe` starts
+  `app/Notes.exe`, and `app/MyApp.exe` (`app/MyApp` on Linux) where there is none. An app no longer builds a launcher from the C++ sources for its name
+  alone; an icon and a startup screen still are compiled in.
+- **A taskbar pin and a file association take the update that waits**, in both desktop shells, on Windows and Linux. They start `app/MyApp.exe` itself,
+  and an update went in only when the launcher was started. The shell now hands such a launch to the launcher before anything of the app
+  starts, and the app comes back updated, with the same arguments (`LaunchTransfer.TryHandOver`, for a runner of your own). An app in use is not
+  closed: it gets the launch, and the update waits until it has been closed. Nothing to call. ⚠ It takes a launcher of this version, and no update replaces the
+  launcher: an install made with an older one updates as before, when its launcher is started.
+- **`Shenora.Launcher` applies an update once, however many of it are started together.** Two at once overlaid each other, and could leave files of both
+  versions.
+- **A damaged install mends itself: `UpdateStage.VerifyInstalledAsync(appFolder)`.** It is the installed manifest without the files that are gone or hold
+  something else. Give it to `FetchAsync` where you gave the installed manifest: what was damaged is fetched with the next release, or
+  alone when there is none, and is back at the next start. Until now a file was fetched again only when a release changed it, so an install that had
+  lost one stayed broken. It reads every installed file (0.6 s for a Chromium app), so call it off the UI thread.
 - **A session's navigation says how far the page got**: `SessionPageState` is `Loaded`, `Failed`, `Interactive`, `Loading` (the server
   is slow) or `Unresponsive` (the page is there and stuck). **`SessionController.NavigateUntilInteractiveAsync`** comes back as soon as
   a person can use the page, where one image whose server never answers held `NavigateAsync` for its 30 s. Both engines; an
@@ -256,9 +279,36 @@ at the first list and missed five more breaking changes.
   session or service manager and `kill` send `SIGTERM`, which Chromium took for itself: the process exited at once, with exit code 0, no
   `OnStopping` hook run and the window's place not saved. It now saves them, runs the hooks and closes, past close-to-tray too, and so on
   Ctrl+C and a closed terminal. Run on Linux; macOS shares the code and has not run it.
+- **On Linux, an update no longer leaves an app that cannot be started.** `UpdateStage` staged every file with a download's permissions,
+  and both appliers gave them to the installed one, so an updated or added executable was refused (`Permission denied`) and the launcher
+  said the update had worked. `CommitAsync` now makes each staged program executable, which it knows by its content, and the launcher keeps
+  what the installed file had. ⚠ **It is the running app that stages, so the update FROM 0.25.0 or older still does it** where the
+  executable differs between the two releases, as it does after a .NET SDK update: give Linux users that one as an installer, or fix it
+  with `chmod +x`. An installed launcher of 0.25.0 is fine from then on.
 - **Chromium shell: an app whose own start fails ends, and says so.** An `OnStarting` hook or a service that threw left a process
   with no window that never ended, on every OS, and with a single-instance scope every later launch was handed to it. `Run` now
   shuts Chromium down and throws the exception, as the WinForms shell does.
+- **`Shenora.Launcher` starts an app that brings its own .NET on a machine that has none.** It asked for the machine's .NET 10 whatever the app
+  was, so a self-contained app did not start where it was made for, and a message told the person to install .NET. ⚠ The launcher
+  is not part of an update: an installed copy keeps the one it has.
+- **An installed app started without its launcher has the same data.** A taskbar pin made from the running window starts `app/MyApp.exe` itself, and
+  `ShenoraPaths` took `app/` for the root: the person saw an empty app, with a data folder of its own and a second instance beside the
+  first. The root is now the launcher's folder, known by the release's `manifest.json` in `app/` and a launcher there of the same name. ⚠ What such a
+  start has written under `app/data` stays there and is no longer read.
+- **`Shenora.Launcher` on Linux:** a program of the app that still runs no longer fails the update (`Text file busy`), nor does one that
+  has ended and whose parent never collects it, which was waited for for 12 s; an app that cannot be started is an error with its reason,
+  in `launcher.log` too, where the launcher ended as if it had started it; and .NET is found where a distribution registered it
+  (`/etc/dotnet/install_location`, `/usr/lib64/dotnet`).
+- **An update that lost a file, or that was fetched for another version, is no longer applied in part.** Where a virus scanner took a staged file, or a
+  person installed another version while an update waited, `Shenora.Launcher` and `UpdateStage.ApplyAsync` left files of two versions and a manifest that
+  called them whole, which no later update mended. Such a stage is now dropped, and the app fetches it again.
+- **An update that can never be applied no longer keeps every later one away.** One whose staged manifest was gone or empty was refused at each start and
+  left, and an app fetches nothing while one waits. It is dropped too.
+- **`Shenora.Launcher`: an update cut short (a killed launcher, a power cut) whose next try failed no longer starts a mix of two versions.** The next try had
+  deleted the copies of the installed files that the first one had made. They now go back first. What both halves write is flushed to the disk before the
+  step that relies on it.
+- **`UpdateStage.ApplyAsync` removes a dropped file with a capital in its name on Linux.** `ManifestDiff.Removed` named it in lower case,
+  which is no file there, so it stayed, and nothing said so. It is now spelled as the installed manifest has it.
 - **Chromium shell, Linux: an app with a splash card no longer logs that Chromium's sandbox is off** when it is on.
 - **WinForms shell: the stop hooks run before the window answers the end of the Windows session**, where they ran after the
   message loop and Windows may have ended the process by then.

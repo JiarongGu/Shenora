@@ -19,7 +19,8 @@ status from the files behind it, diverges the first time the kit's rule moves.
 
 - **The layout is `ShenoraPaths`** (`src/Shenora/ShenoraPaths.cs`, `ResolveFor`): `RootDir` from
   `--app-root`, then an environment variable, then the parent of an exe inside `libs/` or `lib/`, then the
-  base directory; `DataDir` from an environment variable, then `ShenoraPathsOptions.DataDirectory`, then
+  base directory; where the last two give the `app/` of an installed release (its `manifest.json` in it, a launcher
+  of the same name beside it), the folder above it. `DataDir` from an environment variable, then `ShenoraPathsOptions.DataDirectory`, then
   `~/Library/Application Support/<CFBundleIdentifier>` in a macOS bundle, then `<root>/data`.
   `DataArea(name)` is `<DataDir>/<name>`, created on first call.
 - **Areas the kit chooses:** `journal` and `locks` (`src/Shenora/Engine/Files/FileSystemExtensions.cs`),
@@ -42,6 +43,8 @@ status from the files behind it, diverges the first time the kit's rule moves.
   manifests is `ManifestDiff.Compute` (`src/Shenora/Engine/Update/UpdateManifest.cs`): by path, sha256
   compared case-insensitively, giving added, updated, removed and `DownloadBytes`. **`UpdateManifest.Version`
   is opaque — the kit never parses or orders versions.** `ApplyAsync` reports `UpdateOutcome`.
+- **Who applies a pending update** — the install's launcher, at a start that finds the app closed. A start of `app/<App>` itself is handed to
+  it by the shell (`src/Shenora/Engine/Update/LaunchTransfer.cs`, D106) unless an instance runs, or the launcher is one of 0.25.0 or older.
 - **Which resource pack runs** — `ResourcePackJournal.Open(packagedVersion)`
   (`src/Shenora/Engine/Compression/ResourcePackJournal.cs`) → `ResourcePackResult(Version, Kind:
   Packaged|Active|Pending, Attempt, RolledBackFrom)`. The ordering is the comparer the APP supplies; a
