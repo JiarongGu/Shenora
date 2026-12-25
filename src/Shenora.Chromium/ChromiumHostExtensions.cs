@@ -33,7 +33,11 @@ public static class ChromiumHostExtensions
     /// here rather than in <see cref="ShenoraApplication.Run"/>, so Chromium sets up while the rest of the app is
     /// composed and the first frame comes sooner (D87). So call this on the thread that runs the app, and decide on
     /// <see cref="ChromiumBrowserProcess.Run"/> before it. A Chromium that will not start is still reported by
-    /// <see cref="ShenoraApplication.Run"/>.
+    /// <see cref="ShenoraApplication.Run"/>, as an exception of the app's own start is.
+    /// </para>
+    /// <para>
+    /// On Linux and macOS the shell takes <c>SIGTERM</c>, <c>SIGINT</c> and <c>SIGHUP</c>, for the rest of the process: each ends the app
+    /// in the ordinary way, its <see cref="IShenoraLifecycleHook.OnStopping"/> hooks run first.
     /// </para>
     /// </summary>
     /// <param name="builder">The app being composed.</param>

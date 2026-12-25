@@ -134,6 +134,11 @@ int main(int argc, char** argv) {
     return 127;
   }
 
+  // Held back until the app is there to be told: one that came between the fork and its id was lost, and the app stayed.
+  sigset_t forwarded, before;
+  sigemptyset(&forwarded);
+  for (const int signal : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) sigaddset(&forwarded, signal);
+  sigprocmask(SIG_BLOCK, &forwarded, &before);
   for (const int signal : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) {
     struct sigaction action;
     memset(&action, 0, sizeof action);
@@ -148,11 +153,13 @@ int main(int argc, char** argv) {
   }
   if (child == 0) {
     prctl(PR_SET_PDEATHSIG, SIGTERM);   // the app does not outlive a starter that is killed
+    sigprocmask(SIG_SETMASK, &before, nullptr);   // exec keeps the mask, and the app would hear none of them
     execv(app.c_str(), exec_argv.data());
     fprintf(stderr, "shenora starter: %s: %s\n", app.c_str(), strerror(errno));
     _exit(127);
   }
   g_child = child;
+  sigprocmask(SIG_SETMASK, &before, nullptr);
 
   int status = 0;
   bool ended = false;

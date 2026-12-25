@@ -223,6 +223,16 @@ public sealed class ChromiumProcessReport
     public int ErrorCode { get; }
 }
 
+/// <summary>A page that is gone, told to <see cref="ChromiumHostOptions.OnPageEnded"/>.</summary>
+public sealed class ChromiumPageEnded
+{
+    internal ChromiumPageEnded(string name) => Name = name;
+
+    /// <summary>The window it was in (<see cref="ChromiumWindows.MainWindowName"/> for the shell's own), or the
+    /// <see cref="ChromiumChildBrowserOptions.Name"/> of its browser.</summary>
+    public string Name { get; }
+}
+
 /// <summary>
 /// A certificate error the page's navigation met, offered to <see cref="ChromiumHostOptions.OnCertificateError"/>. The navigation
 /// fails unless the app sets <see cref="Allow"/>.
@@ -493,32 +503,33 @@ public sealed class ChromiumPopupRequest
 /// <see cref="ChromiumHostOptions.OnCertificateError"/>, <see cref="ChromiumHostOptions.OnFileDialog"/>,
 /// <see cref="ChromiumHostOptions.OnAuthRequest"/>, <see cref="ChromiumHostOptions.OnScriptDialog"/>,
 /// <see cref="ChromiumHostOptions.OnClientCertificateRequest"/>, <see cref="ChromiumHostOptions.OnPopupRequested"/>, and
-/// <see cref="ChromiumHostOptions.OnDownloadProgress"/>, which only observes), and the
+/// <see cref="ChromiumHostOptions.OnDownloadProgress"/> and <see cref="ChromiumHostOptions.OnPageEnded"/>, which only observe), and the
 /// shell's default for each when the app has none or declines. A hook that throws is logged and declines. CEF's UI thread.
 /// </summary>
 internal sealed class ChromiumPageHooks(Func<ChromiumDownloadRequest, bool>? download, Func<ChromiumPermissionRequest, bool>? permission,
     Func<ChromiumProcessReport, bool>? failed, Action<ChromiumDownloadProgress>? progress = null,
     Func<ChromiumCertificateError, bool>? certificate = null, Func<ChromiumFileDialogRequest, bool>? fileDialog = null,
     Func<ChromiumAuthRequest, bool>? auth = null, Func<ChromiumScriptDialogRequest, bool>? scriptDialog = null,
-    Func<ChromiumClientCertificateRequest, bool>? clientCertificate = null, Func<ChromiumPopupRequest, bool>? popup = null)
+    Func<ChromiumClientCertificateRequest, bool>? clientCertificate = null, Func<ChromiumPopupRequest, bool>? popup = null,
+    Action<ChromiumPageEnded>? pageEnded = null)
 {
     /// <summary>The hooks the app set, or null when it set none.</summary>
     public static ChromiumPageHooks? From(ChromiumHostOptions options) =>
         From(options.OnDownloadStarting, options.OnPermissionRequested, options.OnProcessFailed, options.OnDownloadProgress, options.OnCertificateError,
-            options.OnFileDialog, options.OnAuthRequest, options.OnScriptDialog, options.OnClientCertificateRequest, options.OnPopupRequested);
+            options.OnFileDialog, options.OnAuthRequest, options.OnScriptDialog, options.OnClientCertificateRequest, options.OnPopupRequested, options.OnPageEnded);
 
     /// <summary>The hooks the engine's app set, or null when it set none.</summary>
     public static ChromiumPageHooks? From(ChromiumEngineOptions options) =>
         From(options.OnDownloadStarting, options.OnPermissionRequested, options.OnProcessFailed, options.OnDownloadProgress, options.OnCertificateError,
-            options.OnFileDialog, options.OnAuthRequest, options.OnScriptDialog, options.OnClientCertificateRequest, options.OnPopupRequested);
+            options.OnFileDialog, options.OnAuthRequest, options.OnScriptDialog, options.OnClientCertificateRequest, options.OnPopupRequested, options.OnPageEnded);
 
     private static ChromiumPageHooks? From(Func<ChromiumDownloadRequest, bool>? download, Func<ChromiumPermissionRequest, bool>? permission,
         Func<ChromiumProcessReport, bool>? failed, Action<ChromiumDownloadProgress>? progress, Func<ChromiumCertificateError, bool>? certificate,
         Func<ChromiumFileDialogRequest, bool>? fileDialog, Func<ChromiumAuthRequest, bool>? auth, Func<ChromiumScriptDialogRequest, bool>? scriptDialog,
-        Func<ChromiumClientCertificateRequest, bool>? clientCertificate, Func<ChromiumPopupRequest, bool>? popup) =>
+        Func<ChromiumClientCertificateRequest, bool>? clientCertificate, Func<ChromiumPopupRequest, bool>? popup, Action<ChromiumPageEnded>? pageEnded) =>
         download is null && permission is null && failed is null && progress is null && certificate is null && fileDialog is null && auth is null
-            && scriptDialog is null && clientCertificate is null && popup is null
-            ? null : new ChromiumPageHooks(download, permission, failed, progress, certificate, fileDialog, auth, scriptDialog, clientCertificate, popup);
+            && scriptDialog is null && clientCertificate is null && popup is null && pageEnded is null
+            ? null : new ChromiumPageHooks(download, permission, failed, progress, certificate, fileDialog, auth, scriptDialog, clientCertificate, popup, pageEnded);
 
     /// <summary>
     /// True when the app took the popup itself, which leaves the shell nothing to do with it. False when it declined, threw or set
@@ -658,6 +669,13 @@ internal sealed class ChromiumPageHooks(Func<ChromiumDownloadRequest, bool>? dow
         if (failed is null) return false;
         var failure = new ChromiumProcessReport(ProcessStatus(status), errorCode);
         return AppCallback.RunOrDefault(() => failed(failure), false, Failed(log, nameof(ChromiumHostOptions.OnProcessFailed)));
+    }
+
+    /// <summary>Tells the app the page in <paramref name="name"/> is gone. A hook that throws is logged and ignored.</summary>
+    public void PageEnded(string name, ILogger? log)
+    {
+        if (pageEnded is null) return;
+        AppCallback.Run(() => pageEnded(new ChromiumPageEnded(name)), Failed(log, nameof(ChromiumHostOptions.OnPageEnded)));
     }
 
     internal static ChromiumProcessStatus ProcessStatus(cef_termination_status_t status) => status switch

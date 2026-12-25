@@ -153,15 +153,28 @@ internal sealed unsafe class ChromiumBrowser
     /// <summary>
     /// The main frame started a new document, and everything the old page set up goes with it: whoever handshook
     /// can no longer receive (<c>ContentLoading</c>'s counterpart), and its drop zones and drag would otherwise keep
-    /// answering for a page that never made them; then the host's own (the window's caption buttons). The new page
-    /// sends its own. UI thread.
+    /// answering for a page that never made them; then the app's (<see cref="ChromiumHostOptions.OnPageEnded"/>) and the
+    /// host's own (the window's caption buttons). The new page sends its own. UI thread.
     /// </summary>
     public void DocumentStarted()
     {
         Bridge.DocumentReplaced();
+        PageEnded();
+        _hasPage = true;
         Interlocked.Exchange(ref _draggedFiles, []);
         lock (_dropZones) _dropZones.Clear();
         Host?.DocumentStarted();
+    }
+
+    // A document loaded here and nothing has ended it yet. UI thread.
+    private bool _hasPage;
+
+    // Whatever ends a page, the app hears of it once: a renderer that died and the document of its reload are one end.
+    private void PageEnded()
+    {
+        if (!_hasPage) return;
+        _hasPage = false;
+        _hooks?.PageEnded(Name, _log);
     }
 
     /// <summary>True while the page's own browser is this id: the IPC route answers no other.</summary>
@@ -289,10 +302,15 @@ internal sealed unsafe class ChromiumBrowser
         using var host = new CefRef<_cef_browser_host_t>(browser->get_host(browser));
         if (host.IsNull) return;
         var channel = _zoomGuard = new DevToolsChannel(host.Ptr);
+        // A channel that went with its browser leaves no page to zoom: a window closed as it opens is no failure to report.
+        void Failed(string what, Exception? ex)
+        {
+            if (ex is not ObjectDisposedException) AppCallback.Log(_log, () => $"[Shenora.Chromium] Window '{Name}': {what}", LogLevel.Warning, ex);
+        }
         _ = channel.CallAsync("Page.addScriptToEvaluateOnNewDocument", ChromiumZoom.AddScriptParameters()).ContinueWith(
-            t => AppCallback.Log(_log, () => $"[Shenora.Chromium] Window '{Name}': the zoom guard could not be set up, so the wheel and a pinch may zoom the page", LogLevel.Warning, t.Exception?.GetBaseException()),
+            t => Failed("the zoom guard could not be set up, so the wheel and a pinch may zoom the page", t.Exception?.GetBaseException()),
             CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-        ChromiumZoom.GuardFrames(channel, ex => AppCallback.Log(_log, () => $"[Shenora.Chromium] Window '{Name}': a frame of another site could not be given the zoom guard, so its wheel may zoom the page", LogLevel.Warning, ex));
+        ChromiumZoom.GuardFrames(channel, ex => Failed("a frame of another site could not be given the zoom guard, so its wheel may zoom the page", ex));
     }
 
     // Asked once: the page's first paint, from Chromium itself through the in-process DevTools protocol (no port), and
@@ -347,8 +365,10 @@ internal sealed unsafe class ChromiumBrowser
         catch (ArgumentException) { AppCallback.Log(Log, () => $"[Shenora.Chromium] Window '{Name}': dropped a popup to a non-web URL"); }
     }
 
-    private void BrowserClosing()
+    /// <summary>CEF is about to let go of this browser. UI thread.</summary>
+    internal void BrowserClosing()
     {
+        PageEnded();   // before the last window's close ends CEF's loop, and with it whatever the app has to close there
         StopWatchingPaint();
         _auth?.Dispose();
         _auth = null;
@@ -367,9 +387,10 @@ internal sealed unsafe class ChromiumBrowser
 
     // From the renderer-terminated callback. The reload is posted, so it runs after CEF has finished reporting
     // the dead renderer.
-    private void RendererTerminated(cef_termination_status_t status, int errorCode)
+    internal void RendererTerminated(cef_termination_status_t status, int errorCode)
     {
         Bridge.RendererGone();
+        PageEnded();
         if (_hooks?.ProcessFailed(status, errorCode, _log) == true) return;
         if (!_recovery.ShouldReload(DateTime.UtcNow)) return;
         CefTask.Post(cef_thread_id_t.TID_UI, () => { if (_browser != null) _browser->reload(_browser); });

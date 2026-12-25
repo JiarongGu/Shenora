@@ -283,6 +283,13 @@ Replace hand-rolled `EnsureCoreWebView2Async` + settings + event wiring with `We
   own origin, which that browser cannot load: open an app page in a window of the app's own
   (`SecondaryWindows`, `ChromiumWindows.Open`).
 - **Init is idempotent and bounded** (`InitTimeout` covers the whole sequence, not each step).
+- **A window closed while it starts is a cancellation.** `InitializeAsync` throws an `OperationCanceledException` then: catch it
+  before your `catch (Exception)` and return, or the person who closed the window is shown an error.
+- **When WebView2's browser process exits, the page is gone and so is the control.** The kit reloads after a crashed renderer, but
+  it does not own the control, and only logs this one: without a hook the window stays, blank, and a later launch brings that
+  forward. Return true for `CoreWebView2ProcessFailedKind.BrowserProcessExited` from `OnProcessFailed`, post, and open the page as at
+  the start, in a new control with a new `WebViewHost` and `WebViewIpcBridge` (modules stay mapped). A whole app that does both is
+  `tests/Shenora.Consumer/MainForm.cs`. The Chromium shell needs neither: its browser process is the app.
 - HTML is served no-cache while hashed assets are cacheable; keep your bundle's asset hashing.
 
 **Verify:** the app loads from the dev server and from the packaged bundle, and an external link

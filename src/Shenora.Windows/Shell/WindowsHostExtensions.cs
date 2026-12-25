@@ -252,6 +252,16 @@ internal sealed class WinFormsRunner : IShenoraRunner
                     new WindowStateManager(windowState.Store(app.Services), windowState.Options).AttachTo(form);
                 }
 
+                // Windows ends the session, or an installer closes the app through the Restart Manager: the form closes inside
+                // the message, and the process may be ended any time after the message is answered, so the stop hooks run in
+                // it rather than after the loop. Behind the window state's own handler, which has saved by then.
+                form.FormClosed += (_, e) =>
+                {
+                    if (e.CloseReason is not CloseReason.WindowsShutDown) return;
+                    guard?.StopListening();
+                    app.Stop();
+                };
+
                 // On each handle the form gets, which WinForms creates before it shows the window: DWM's setting is the
                 // handle's, and a recreated handle starts without it.
                 if (options.WindowAnimations is WindowAnimations.None)

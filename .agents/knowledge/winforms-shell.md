@@ -140,6 +140,16 @@ owner, `IUiDispatcher`) — don't restate it here.
   that waits for "no windows left" return mid-teardown, and the process exited while a WebView2 child
   was still shutting down: its user-data folder stayed LOCKED and hung the next launch. Clean up in the
   `finally` after `Application.Run`, the only point that means "finished".
+- **When the Windows session ends, only what runs INSIDE `WM_ENDSESSION` is sure to run** (a log-off, and an installer's Restart
+  Manager): the process may be ended any time after the answer. So `WinFormsRunner` stops the app from the form's
+  `FormClosed` with `CloseReason.WindowsShutDown`, not after the loop. Anything that must survive a log-off goes there or in a stop hook.
+  In the Chromium shell a window of Chromium's own exits the process on that message, so it must never reach one: `WindowsSessionEnd`
+  (`docs/design/shells.md`, "Ended by something else").
+- **`WM_CLOSE` with no `SC_CLOSE` before it is another PROGRAM's** (the update launcher, the Task Manager): it ends the app whatever the
+  X does. Hidden in the tray instead, the app is killed when that program's patience ends.
+- **A managed window procedure on a thread that is not .NET's own comes off before that thread ends.** Applies to a subclass or a
+  window made on CEF's thread: windows left on it are destroyed as it ends, after the runtime let it go, and the call back is a CLR
+  assertion that hangs the process.
 - **A failing `thread.Start()` leaves a phantom registry entry** that nothing can clean up (the thread
   body, the only other cleanup path, never ran), so the name is permanently "already open". Remove the
   entry in a `catch`.

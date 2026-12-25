@@ -164,6 +164,11 @@ at the first list and missed five more breaking changes.
   names and its rule: return `true` when handled, and `false`, or a throw, leaves the shell's default (downloads cancelled,
   a clipboard read from the app's page allowed and the rest denied, a renderer reloaded). `ChromiumEngineOptions` has the
   same three, with the same contract, for the pages of a WinForms host (`ChromiumView`, `ChromiumChildBrowser`).
+- **An app hears that a Chromium page has ended: `OnPageEnded`** on `ChromiumHostOptions` and `ChromiumEngineOptions`, with a
+  `ChromiumPageEnded` whose `Name` is the window's (or the child browser's). Raised once for each page that loaded, when another
+  document replaces it (a reload, a navigation), its renderer ends or its window closes. End there what the app keeps for a page, a
+  stream above all: without it a reload left the old page's stream running and its place taken (`ContentLoading` is the WebView2
+  counterpart).
 - **An app watches a Chromium page's downloads: `OnDownloadProgress`** on `ChromiumHostOptions` and `ChromiumEngineOptions`
   reports each change as a `ChromiumDownloadProgress` (`Id`, `Url`, `FilePath`, `State`, `ReceivedBytes`, `TotalBytes`, where
   `-1` means the server announced no size) and ends in `Complete`, `Canceled` or `Interrupted` (`ChromiumDownloadState`). It only
@@ -231,6 +236,35 @@ at the first list and missed five more breaking changes.
 
 ### Fixed
 
+- **Chromium shell, Windows: the app ends its own way with the Windows session, and when an installer closes it.** On a log-off, a
+  shutdown or an installer's forced close, a hidden window of Chromium's exited the process there and then, with exit code 0: no
+  `OnStopping` hook ran and nothing said so. The windows now close, their places are saved, and the stop hooks have run before
+  Windows is answered. The same for a `ChromiumView` in a WinForms app. ⚠ An installer has to force the close (Inno Setup's
+  `CloseApplications=force`): unforced, Windows refuses to close an app with subprocesses that have no window, before it asks it.
+- **Chromium shell, Windows: another program's close ends an app that closes to its tray.** `Shenora.Launcher` applying an update,
+  the Task Manager and `taskkill` only hid the window, so an update stood for the launcher's 10 s and the app was then killed. It
+  ends as from the tray's Exit; a person's X hides it, as before. The WinForms shell always told the two apart.
+- **Chromium shell, Linux and macOS: an app told to end by another program ends its own way.** `Shenora.Launcher` applying an update, a
+  session or service manager and `kill` send `SIGTERM`, which Chromium took for itself: the process exited at once, with exit code 0, no
+  `OnStopping` hook run and the window's place not saved. It now saves them, runs the hooks and closes, past close-to-tray too, and so on
+  Ctrl+C and a closed terminal. Run on Linux; macOS shares the code and has not run it.
+- **Chromium shell: an app whose own start fails ends, and says so.** An `OnStarting` hook or a service that threw left a process
+  with no window that never ended, on every OS, and with a single-instance scope every later launch was handed to it. `Run` now
+  shuts Chromium down and throws the exception, as the WinForms shell does.
+- **Chromium shell, Linux: an app with a splash card no longer logs that Chromium's sandbox is off** when it is on.
+- **WinForms shell: the stop hooks run before the window answers the end of the Windows session**, where they ran after the
+  message loop and Windows may have ended the process by then.
+- **WebView2: an app closed while it starts leaves no `msedgewebview2.exe` behind.** WebView2 makes its browser process suspended and
+  lets it run a moment later, and an app that ended in between left it suspended for good, holding the app's folder as its working
+  directory. The first start after an update is where it happened, since a scanner holds a new executable longest: 40 of 40 such
+  starts. The exit now waits for it, half a second as a rule, only when a start was cut short. A session browser's start is
+  covered too.
+- **`WebViewHost.InitializeAsync` throws an `OperationCanceledException` when the window closed meanwhile.** It threw whatever WebView2
+  gave (`COMException`, "Operation aborted"), and an app that shows a box for a failed start showed one to the person who had
+  only closed the window. ⚠ Catch it before your own `catch (Exception)`, and return.
+- **WebView2: a browser process that exits is logged as an error that says what to do.** The page is gone for good with it, and the
+  window stayed, blank, brought forward by every later launch. The app opens the page again from `OnProcessFailed`: ADOPTION,
+  Stage 2.
 - **What a route throws is in the host's log when its module was given no logger.** `ModuleBase` caught the exception and wrote
   it to the logger passed to its constructor, and to nowhere without one, whatever logging the app had registered: the page had
   `UNKNOWN_ERROR` and a type name, and nobody had the message. Such a module now writes to its dispatcher's logger, and so does its

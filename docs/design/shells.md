@@ -41,7 +41,7 @@ C. engine.Start(app)               ← after the process init, before any hook o
 5. IFormInteraction.SetMainForm    ← native services need the window
 6. WindowStateManager.AttachTo     ← geometry applied BEFORE the loop shows it
    IStartupScreen.Close, wired     ← a native launcher's screen goes at the form's Shown, or a hidden start's first idle
-7. Application.Run(form)           ← or the MessageLoop test seam
+7. Application.Run(form)           ← or the MessageLoop test seam; when the Windows session ends, 8 runs inside it
 8. app.Stop()                      ← reverse order, guarded, runs even if startup failed partway
 C. SecondaryWindows.CloseAll, engine.Stop()  ← every browser closes before CEF does
 9. guard.Dispose()                 ← LAST and explicit
@@ -220,6 +220,47 @@ arguments and working directory to the running instance. `TryAcquire` answers **
   `Start` with a message that says so. The gate runs before CEF starts, in
   `UseChromium` when the app runs from its layout (D87) and in the runner otherwise, after the subprocess check.
 
+## Ended by something else
+
+What asks a running app to end, besides its own window, and what each shell does (measured on real engines, with the messages
+Windows sends given to the app's own windows, and with the Restart Manager itself; a real log-off was not run):
+
+- **Windows' session ends, or an installer closes the app** (`WM_QUERYENDSESSION` to every top-level window, then `WM_ENDSESSION`;
+  the Restart Manager sends the same). Windows may end the process any time after the last window has answered, so the stop hooks
+  run INSIDE the message: in WinForms from the form's `FormClosed` with `CloseReason.WindowsShutDown`, after the window state is
+  saved; in the Chromium shell in `ChromiumRunner.EndFromOutside`. The rest of the shutdown follows if there is time.
+- 🔴 **Chromium exits the process on that message, by itself.** A hidden window of its own (`Chrome_StatusTrayWindow` in CEF 154) does
+  it, with exit code 0, so an app lost its stop hooks and nothing said so. `WindowsSessionEnd` is a hidden top-level window of the
+  kit's on CEF's UI thread. Being asked, before any window is told, it subclasses every other top-level window of that thread and
+  keeps `WM_ENDSESSION` from them, so no class name of Chromium's is relied on. With a `ChromiumView` the WinForms host ends the
+  app and this only keeps Chromium quiet; `ChromiumEngine.Stop` waits until CEF's windows have been told, since the form is told
+  first and shuts CEF down.
+- 🔴 **A managed window procedure must be gone before its thread is.** Windows destroys the windows a thread has left as it ends (the
+  input method's, on CEF's thread), and one still subclassed then calls into .NET after the runtime has let the thread go: a failed
+  CLR assertion, and a process that hangs on it.
+- **Another program posts `WM_CLOSE`** (the update launcher, the Task Manager, `taskkill`), where a person's X, Alt+F4 and the taskbar
+  come through `SC_CLOSE`. `WindowsCloseRequests` tells them apart, as WinForms does: such a close passes close-to-tray and a
+  main window whose input is taken. Before, the launcher waited its 10 s on an app hidden in its tray and killed it.
+- 🔴 **Linux and macOS: Chromium takes `SIGTERM`, `SIGINT` and `SIGHUP` as it starts, and on `SIGTERM` exits the process there and then**, with
+  exit code 0 (measured on Linux, CEF 154; the other two close its windows). The update launcher, a session or service manager and
+  `kill` send it. `PosixEndRequests` takes the three back once `cef_initialize` has returned, or in the context callback where that comes
+  first: .NET puts its own handler in with a signal's first registration, so one made earlier would be Chromium's again. Each ends the app
+  through `EndFromOutside`, on CEF's UI thread: places saved, tray passed, stop hooks run, then the windows. A signal that comes before the
+  app's own start quits with nothing of the app begun; one that comes before Chromium starts has its ordinary meaning.
+  They are held until the process ends, for the launcher asks an app that is closing already, and its services are disposed after `Run`.
+  Measured on Linux at a dozen moments, from the start to after `Run` returned, with a tray, an instance scope, a page with a
+  `beforeunload` and one stuck in a loop: hooks run, and the process gone 0.2 to 0.6 s after what the hooks took. macOS has the same code and has not run it.
+- 🔴 **CEF drops a `cef_quit_message_loop` that comes before its loop runs.** An app started early (D87) starts before the loop does, so one
+  whose own start threw stayed for good with no window, holding its instance scope. The runner posts the quit, and `Run` throws the exception
+  once Chromium has shut down.
+- **The Restart Manager refuses to close a Chromium app unforced** (`ERROR_FAIL_SHUTDOWN`, 351, within a second and without asking it):
+  Chromium's subprocesses have no window, which it calls an unknown application, closed by force only. Forced, it asks first.
+- 🔴 **WebView2 makes its browser process suspended**, and lets it run from a thread of the app's process. An app that ended in between
+  left it so for good. It showed on the first start of an executable the machine had not seen, as after an update, closed at once:
+  40 of 40 left one, none of 60 since. `BrowserStarts` counts the starts asked for and not finished, for the host and the session
+  browsers, and the process's exit waits for such a child to have run, 0.5 s at least and 10 s at most, and then ends it.
+  Chromium's own subprocesses showed nothing of the kind (12 starts).
+
 ## The main window
 
 `OptimizedForm` is double-buffered with a raw `WndProcHook` seam, and optionally frameless. The frameless
@@ -339,7 +380,8 @@ of its file, and the app's apphost beside it as `<App>.App` (in `lib/` with a pu
 made it, not pointed at `lib/`). The starter reads its stamp from `/proc/self/exe`; draws the update launcher's own X11 window and
 pixels (`shenora::StartupScreen`, compiled into it, libX11 and libXrandr loaded with `dlopen`); starts the app with
 `--startup-screen <window id>`, which the app closes at its first window as it does the launcher's; keeps the screen moving until
-then, the timeout, or the app's end; and waits for the app, forwarding SIGINT, SIGTERM, SIGHUP and SIGQUIT and ending with its status, so a
+then, the timeout, or the app's end; and waits for the app, forwarding SIGINT, SIGTERM, SIGHUP and SIGQUIT (held back while it forks, so
+none falls between the app's start and its pid) and ending with its status, so a
 service manager's main process and a terminal's job stay the one process. With no stamp, with no display, or with `--startup-screen`
 already on the command line (the update launcher's screen is the one up) it execs the app and does nothing else; a screen that cannot be shown is
 none. Why a starter of the kit's and not the update launcher: D94's launcher updates an install, which most apps do not use, and the
@@ -656,7 +698,7 @@ waits 500 ms after a profile's last release before it makes another context for 
 because CEF reports no end of the teardown; a pool's context, made on the UI thread, does not wait.
 
 **The app's hooks on what a window's page asks of the shell** (`ChromiumHostOptions.OnDownloadStarting`,
-`OnPermissionRequested`, `OnProcessFailed`, `OnCertificateError`, `OnFileDialog`, `OnAuthRequest`, `OnScriptDialog`, `OnClientCertificateRequest`, `OnPopupRequested`, and `OnDownloadProgress`, which only watches; D84's defaults stand where an app sets none, or answers false). Run for real
+`OnPermissionRequested`, `OnProcessFailed`, `OnCertificateError`, `OnFileDialog`, `OnAuthRequest`, `OnScriptDialog`, `OnClientCertificateRequest`, `OnPopupRequested`, and `OnDownloadProgress` and `OnPageEnded`, which only watch; D84's defaults stand where an app sets none, or answers false). Run for real
 (`SHENORA_SAMPLE_HOOKS_PROBE=1` and `2`, Chromium sample, Windows, a click posted to the window starting each download):
 a download the hook gave a path was written there with its content, one handled with no path and one declined were
 cancelled; the hook's grant of notifications settled the page's promise as `granted`, and a request it declined got the

@@ -203,8 +203,8 @@ public sealed class WebViewHostOptions
 
     /// <summary>
     /// Recover from a crashed renderer by reloading — at most <see cref="MaxAutoReloads"/> times, and
-    /// never more than once per <see cref="AutoReloadCooldown"/>. Browser-process kinds are NOT
-    /// auto-recovered: the whole control is dead then.
+    /// never more than once per <see cref="AutoReloadCooldown"/>. A browser process that exits is NOT
+    /// auto-recovered: the whole control is dead then (<see cref="OnProcessFailed"/>).
     /// </summary>
     public bool ReloadOnRenderProcessFailure { get; init; } = true;
 
@@ -227,6 +227,12 @@ public sealed class WebViewHostOptions
     /// which suppresses the diagnostic log AND the whole auto-reload path — so
     /// <see cref="ReloadOnRenderProcessFailure"/>, <see cref="AutoReloadCooldown"/> and
     /// <see cref="MaxAutoReloads"/> stay set and do nothing. Crash telemetry wants <c>false</c>.
+    /// </para>
+    /// <para>
+    /// ⚠ On <c>BrowserProcessExited</c> the page is gone and this control can show no other. The kit does not own the
+    /// control, so it only logs that; without a hook the window stays, blank, and a later launch of the app only brings it
+    /// forward. Post the work (this runs inside WebView2's event), dispose the control and its bridge, and open the page
+    /// again in a new control with a new <see cref="WebViewHost"/> and <see cref="WebViewIpcBridge"/>, as at the start.
     /// </para>
     /// </summary>
     public Func<CoreWebView2ProcessFailedEventArgs, bool>? OnProcessFailed { get; init; }

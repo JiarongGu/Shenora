@@ -1,5 +1,8 @@
 using Shenora.Chromium;
+using Shenora.Chromium.Host;
 using Shenora.Chromium.Interop;
+using Shenora.Chromium.Serving;
+using Shenora.Core.Ipc;
 
 namespace Shenora.Tests.Chromium;
 
@@ -14,8 +17,8 @@ public class ChromiumPageHooksTests
         Action<ChromiumDownloadProgress>? progress = null, Func<ChromiumCertificateError, bool>? certificate = null,
         Func<ChromiumFileDialogRequest, bool>? fileDialog = null, Func<ChromiumAuthRequest, bool>? auth = null,
         Func<ChromiumScriptDialogRequest, bool>? scriptDialog = null, Func<ChromiumClientCertificateRequest, bool>? clientCertificate = null,
-        Func<ChromiumPopupRequest, bool>? popup = null) =>
-        new(download, permission, failed, progress, certificate, fileDialog, auth, scriptDialog, clientCertificate, popup);
+        Func<ChromiumPopupRequest, bool>? popup = null, Action<ChromiumPageEnded>? pageEnded = null) =>
+        new(download, permission, failed, progress, certificate, fileDialog, auth, scriptDialog, clientCertificate, popup, pageEnded);
 
     private static ChromiumClientCertificate[] Offered(int count) =>
         Enumerable.Range(0, count).Select(i => new ChromiumClientCertificate($"user {i}", "corp CA", new string((char)('a' + i), 64), null, null)).ToArray();
@@ -44,6 +47,52 @@ public class ChromiumPageHooksTests
         Assert.NotNull(ChromiumPageHooks.From(new ChromiumEngineOptions { OnClientCertificateRequest = _ => false }));
         Assert.NotNull(ChromiumPageHooks.From(new ChromiumHostOptions { OnPopupRequested = _ => false }));
         Assert.NotNull(ChromiumPageHooks.From(new ChromiumEngineOptions { OnPopupRequested = _ => false }));
+        Assert.NotNull(ChromiumPageHooks.From(new ChromiumHostOptions { OnPageEnded = _ => { } }));
+        Assert.NotNull(ChromiumPageHooks.From(new ChromiumEngineOptions { OnPageEnded = _ => { } }));
+    }
+
+    private static ChromiumBrowser Browser(ChromiumPageHooks hooks)
+    {
+        var origins = ChromiumOrigins.For("app.local", null, isDevelopment: false);
+        var host = new ChromiumIpcBridgeTests.FakeHost();
+        return new ChromiumBrowser("tools", new ChromiumServing(null, origins, new ChromiumInterceptor()), origins,
+            _ => new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = new MessageDispatcher() }, host.Dispatcher, host.Push, host.Schedule),
+            null, hooks: hooks);
+    }
+
+    [Fact]
+    public void The_app_hears_once_of_each_page_that_ends()
+    {
+        var gone = new List<string>();
+        // The renderer's end is "handled", so the shell posts no reload of its own: there is no CEF here to post to.
+        var browser = Browser(Hooks(failed: _ => true, pageEnded: page => gone.Add(page.Name)));
+
+        browser.DocumentStarted();
+        Assert.Empty(gone);                 // the first document replaces nothing
+        browser.DocumentStarted();
+        Assert.Equal(["tools"], gone);      // a reload
+
+        browser.RendererTerminated(cef_termination_status_t.TS_PROCESS_CRASHED, 1);
+        Assert.Equal(2, gone.Count);
+        browser.DocumentStarted();
+        Assert.Equal(2, gone.Count);        // the page after a crash replaces one already told of
+
+        browser.BrowserClosing();
+        Assert.Equal(3, gone.Count);
+        browser.BrowserClosing();
+        Assert.Equal(3, gone.Count);
+    }
+
+    [Fact]
+    public void A_page_ended_hook_that_throws_leaves_the_new_page_its_reset()
+    {
+        var browser = Browser(Hooks(pageEnded: _ => throw new InvalidOperationException("the app's")));
+        browser.DocumentStarted();
+        browser.AddDropZone("old");
+
+        browser.DocumentStarted();
+
+        Assert.False(browser.HasDropZone("old"));
     }
 
     [Fact]

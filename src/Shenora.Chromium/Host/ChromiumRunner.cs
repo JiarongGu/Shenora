@@ -18,6 +18,10 @@ internal sealed unsafe class ChromiumRunner(ChromiumHostOptions options, CefUiDi
 {
     private SplashSession? _splash;
     private Action? _closeAtCard;
+    private System.Runtime.ExceptionServices.ExceptionDispatchInfo? _startFailure;
+#if CEF_WINDOWS
+    private WindowsSessionEnd? _sessionEnd;
+#endif
 
     /// <summary>What the shell starts CEF with, from the app's options, paths and environment: the same whether it
     /// starts as the app is composed or when it runs.</summary>
@@ -68,6 +72,9 @@ internal sealed unsafe class ChromiumRunner(ChromiumHostOptions options, CefUiDi
             {
                 if (!ChromiumEarlyStart.Process.TakeOver(options, () => Started(app, isDevelopment)))
                     CefStartup.Initialize(cefApp!, SettingsFor(options, app.Paths, app.Environment));
+#if !CEF_WINDOWS
+                PosixEndRequests.Process.Take();
+#endif
             }
             catch (ChromiumAlreadyRunningException ex)
             {
@@ -94,10 +101,15 @@ internal sealed unsafe class ChromiumRunner(ChromiumHostOptions options, CefUiDi
                 ui.MarkGone();
                 AppCallback.Run(app.Stop, ex => AppCallback.Log(log, () => "[Shenora.Chromium] Stopping the app failed", LogLevel.Error, ex));
                 Cef.cef_shutdown();
+#if CEF_WINDOWS
+                _sessionEnd?.Dispose();   // CEF's own windows are gone by now
+#endif
                 // The thread's own context back: left in place, an `async Main` awaiting after Run (an `await using`)
                 // posted its continuation to a UI that was gone, and never resumed.
                 SynchronizationContext.SetSynchronizationContext(previous);
             }
+            // As a CEF that will not start is, and as the WinForms host's: to whoever ran the app, once it has shut down.
+            _startFailure?.Throw();
         }
         finally
         {
@@ -136,12 +148,41 @@ internal sealed unsafe class ChromiumRunner(ChromiumHostOptions options, CefUiDi
         }
     }
 
+    /// <summary>
+    /// The app is ended from outside: with the Windows session or by an installer, or on Linux and macOS by a signal. An
+    /// ordinary end, but what must not be lost is done before this returns, since the process may be ended any time after. The
+    /// windows go on closing behind it, and when there is time for that (an installer waits for the process, the update launcher
+    /// 10 s) the loop ends and the rest of the shutdown follows as ever. CEF's UI thread.
+    /// </summary>
+    internal void EndFromOutside(ShenoraApplication app)
+    {
+        windows.SaveStates();   // a close saves them too, but only once CEF gets to it
+        if (tray is not null) tray.ExitApplication();
+        else windows.CloseAll();
+        ChromiumSingleInstance.Process.StopListening();
+        app.Stop();
+    }
+
     /// <summary>CEF's context exists: the UI thread is usable, the app starts, the main window opens.</summary>
     private void Started(ShenoraApplication app, bool isDevelopment)
     {
         ui.MarkReady();
         try
         {
+#if CEF_WINDOWS
+            _sessionEnd = WindowsSessionEnd.Create(() => EndFromOutside(app), log);
+#else
+            PosixEndRequests.Process.Take();   // here too: this runs inside CEF's start when the app was not started early
+            if (PosixEndRequests.Process.AskedOr(signal => ui.Post(() =>
+                {
+                    AppCallback.Log(log, () => $"[Shenora.Chromium] {signal}: the app ends");
+                    EndFromOutside(app);
+                })))
+            {
+                Quit();   // told to end while Chromium started: nothing of the app has begun
+                return;
+            }
+#endif
             app.Start();
             windows.Initialize(app, isDevelopment);
             windows.Open(ChromiumWindows.MainWindowName, options.Window);
@@ -159,7 +200,12 @@ internal sealed unsafe class ChromiumRunner(ChromiumHostOptions options, CefUiDi
         {
             AppCallback.Log(log, () => "[Shenora.Chromium] The app could not start; quitting", LogLevel.Critical, ex);
             _splash?.Abort();
-            Cef.cef_quit_message_loop();
+            _startFailure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+            Quit();
         }
     }
+
+    // Queued, for the loop to find: an app started early is started before the loop runs, and CEF drops a quit that comes before it, so an
+    // app that could not start stayed, with no window and nothing to end it.
+    private static void Quit() => CefTask.Post(cef_thread_id_t.TID_UI, () => Cef.cef_quit_message_loop());
 }

@@ -51,6 +51,9 @@ internal sealed class ChromiumEarlyStart
         {
             var app = new ChromiumApp(contextInitialized, relaunched: ChromiumSingleInstance.Process.Relaunched);
             CefStartup.Initialize(app, settings);
+#if !CEF_WINDOWS
+            PosixEndRequests.Process.Take();
+#endif
             return app;
         });
 

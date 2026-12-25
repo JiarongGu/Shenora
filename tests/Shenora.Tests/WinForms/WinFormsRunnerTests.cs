@@ -69,6 +69,47 @@ public class WinFormsRunnerTests
             order);
     }
 
+    // A log-off, a shutdown, or an installer through the Restart Manager: Windows may end the process any time after the
+    // window has answered WM_ENDSESSION, so what a stop hook writes has to be written inside it, not after the loop.
+    [Fact]
+    public void Stopping_hooks_have_run_when_the_window_answers_the_sessions_end() => Sta.Run(() =>
+    {
+        const int WM_QUERYENDSESSION = 0x0011, WM_ENDSESSION = 0x0016;
+        var root = UniqueRoot();
+        var order = new List<string>();
+        var builder = Builder(root);
+        builder.OnStopping(_ => order.Add("stopping"));
+        builder.UseWindows(new WindowsHostOptions
+        {
+            MainForm = _ => new Form { ShowInTaskbar = false },
+            SkipProcessInit = true,
+            WindowState = new WindowStateHostOptions { Store = _ => new RecordingState(order) },
+            MessageLoop = form =>
+            {
+                _ = form.Handle;
+                Assert.NotEqual(0, SendMessage(form.Handle, WM_QUERYENDSESSION, 0, 0));
+                order.Add("asked");
+                SendMessage(form.Handle, WM_ENDSESSION, 1, 0);
+                order.Add("answered");
+            },
+            SingleInstance = new SingleInstanceHostOptions { Scope = root },
+        });
+
+        using var app = builder.Build();
+        app.Run();
+
+        Assert.Equal(["asked", "window state", "stopping", "answered"], order);
+    });
+
+    private sealed class RecordingState(List<string> order) : IWindowStateStore
+    {
+        public WindowState? Load() => null;
+        public void Save(WindowState state) => order.Add("window state");
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32")]
+    private static extern nint SendMessage(nint hwnd, uint msg, nint wParam, nint lParam);
+
     [Fact]
     public void Stopping_hooks_run_even_when_a_starting_hook_fails()
     {

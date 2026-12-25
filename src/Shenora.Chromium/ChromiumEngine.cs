@@ -96,6 +96,12 @@ public sealed class ChromiumEngineOptions
     public Func<ChromiumProcessReport, bool>? OnProcessFailed { get; init; }
 
     /// <summary>
+    /// Told that a page is gone (replaced by another document, its renderer ended, its browser closed): the same hook, and the
+    /// same contract, as <see cref="ChromiumHostOptions.OnPageEnded"/>. CEF's UI thread, which is not the host's: return at once.
+    /// </summary>
+    public Action<ChromiumPageEnded>? OnPageEnded { get; init; }
+
+    /// <summary>
     /// Asked when a page itself navigates to an address with a certificate error: the same hook, and the same contract, as
     /// <see cref="ChromiumHostOptions.OnCertificateError"/>. CEF's UI thread: answer at once.
     /// </summary>
@@ -150,6 +156,9 @@ public sealed class ChromiumEngine
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _lock = new();
     private ChromiumApp? _cefApp;
+#if CEF_WINDOWS
+    private WindowsSessionEnd? _sessionEnd;
+#endif
     private ShenoraApplication? _app;
     private bool _isDevelopment;
     private ChromiumPages? _pages;
@@ -212,7 +221,7 @@ public sealed class ChromiumEngine
         _isDevelopment = _options.IsDevelopment ?? app.Environment.IsDevelopment;
         // A later launch CEF hands this process is answered, so Chromium opens no window of its own here; bringing the
         // app's window forward is the Windows shell's single-instance gate's to do.
-        _cefApp = new ChromiumApp(() => _ready.TrySetResult(), relaunched: _ => AppCallback.Log(_log,
+        _cefApp = new ChromiumApp(ContextInitialized, relaunched: _ => AppCallback.Log(_log,
             () => "[Shenora.Chromium] Chromium handed this process a later launch of the app", LogLevel.Information));
         try
         {
@@ -229,6 +238,17 @@ public sealed class ChromiumEngine
         // RunIfSubprocess has no logger to say it, and an app started as `dotnet <App>.App.dll` should hear it.
         if (CefStartup.Sandbox == 0)
             AppCallback.Log(_log, () => "[Shenora.Chromium] Running without CEF's bootstrap launcher: Chromium's sandbox is OFF", LogLevel.Warning);
+    }
+
+    // CEF's UI thread, a thread of its own here.
+    private void ContextInitialized()
+    {
+#if CEF_WINDOWS
+        // The app's own windows are told of the session's end as well, and the host ends the app: this only keeps Chromium
+        // from exiting the process first.
+        _sessionEnd = WindowsSessionEnd.Create(() => { }, _log);
+#endif
+        _ready.TrySetResult();
     }
 
     /// <summary>
@@ -252,6 +272,13 @@ public sealed class ChromiumEngine
             AppCallback.Log(_log, () => $"[Shenora.Chromium] Shutting the Chromium engine down with {closing.Count(t => !t.IsCompleted)} browser(s) still open", LogLevel.Warning);
         else
             AppCallback.Log(_log, () => "[Shenora.Chromium] Shutting the Chromium engine down");
+#if CEF_WINDOWS
+        // On CEF's thread, which made it and ends with the shutdown; and not while Windows is still telling CEF's windows of
+        // the session's end, which the host's form has heard first.
+        _sessionEnd?.WaitUntilTold(CloseWait);
+        var stopped = new ManualResetEventSlim();   // not disposed: the task may still run after the wait gave up
+        if (CefTask.Post(cef_thread_id_t.TID_UI, () => { _sessionEnd?.Dispose(); stopped.Set(); })) stopped.Wait(CloseWait);
+#endif
         Cef.cef_shutdown();
     }
 

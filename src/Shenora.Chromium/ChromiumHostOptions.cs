@@ -184,6 +184,18 @@ public sealed class ChromiumHostOptions
     public Func<ChromiumProcessReport, bool>? OnProcessFailed { get; init; }
 
     /// <summary>
+    /// Told that a window's page is gone: another document replaced it (a reload, a navigation), its renderer ended, or its
+    /// window closed. Once for each page that loaded, before the next one's requests.
+    /// <para>
+    /// 🔴 <b>End here what the app keeps for a page</b>: a stream it watches, a lease it holds. The page cannot: its own
+    /// cleanup does not run on a reload or a crash. Not at the ready handshake either, which the new page may send after its
+    /// first requests. A request of the old page's that is still running goes on, and its answer reaches nobody. A throw is
+    /// logged and ignored. CEF's UI thread: return at once.
+    /// </para>
+    /// </summary>
+    public Action<ChromiumPageEnded>? OnPageEnded { get; init; }
+
+    /// <summary>
     /// Asked when a window's page itself navigates to an address with a certificate error (an authority Chromium does not
     /// trust, a name that does not match, an expired certificate), where the app can carry on despite it: a device on the
     /// local network with a certificate of its own, say. Without it, or when it answers <c>false</c> or throws, the navigation

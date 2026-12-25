@@ -68,7 +68,13 @@ internal static unsafe class CefStartup
         if (Sandbox != 0) return -1;   // the shim ran every subprocess itself
         var args = MainArgs(RuntimePointer("Shenora.Chromium.Instance"));
         var code = Cef.cef_execute_process(&args, app.ForCef(), null);
+#if CEF_LINUX
+        // The helper the build laid out runs the subprocesses in Chromium's own sandbox (Initialize).
+        if (code < 0 && !File.Exists(LinuxPlatform.Helper))
+            AppCallback.Log(log, () => $"[Shenora.Chromium] Running without {LinuxPlatform.Helper}: Chromium's sandbox is OFF", LogLevel.Warning);
+#else
         if (code < 0) AppCallback.Log(log, () => "[Shenora.Chromium] Running without CEF's bootstrap launcher: Chromium's sandbox is OFF", LogLevel.Warning);
+#endif
         return code;
 #endif
     }

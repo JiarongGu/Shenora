@@ -192,10 +192,10 @@ permissions and renderer crashes, plus the postMessage IPC bridge with batched e
 
 ```csharp
 var host = new WebViewHost(webView, options);
-await host.InitializeAsync();            // idempotent, and bounded by one InitTimeout
-var bridge = new WebViewIpcBridge(webView, new WebViewIpcBridgeOptions { Dispatcher = dispatcher });
+var bridge = new WebViewIpcBridge(webView, new WebViewIpcBridgeOptions { Dispatcher = dispatcher, EventBus = eventBus });
+await host.InitializeAsync();            // idempotent, bounded by one InitTimeout; cancelled when the window closes meanwhile
+bridge.Attach();                         // before Navigate, or the page's first messages are lost
 host.Navigate();
-bridge.Attach();
 ```
 
 Construct the bridge **before** `InitializeAsync` — event buffering starts at construction, so

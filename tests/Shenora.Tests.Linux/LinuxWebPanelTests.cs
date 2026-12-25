@@ -267,6 +267,12 @@ public class LinuxWebPanelTests
         // What the app wrote to its own output, and what the window manager wrote to its standard error, for a failure to say.
         private readonly System.Text.StringBuilder _output = new(), _wmOutput = new();
 
+        /// <summary>What the app wrote to its own output so far.</summary>
+        public string Output() { lock (_output) return _output.ToString(); }
+
+        /// <summary>The process that was started: the app, or its starter.</summary>
+        public int Id => _app.Id;
+
         private string Account()
         {
             lock (_output)

@@ -32,6 +32,7 @@ public sealed class WebViewHost
     private readonly WebView2Interceptor _interceptor = new();
     private DateTime _lastAutoReloadUtc = DateTime.MinValue;
     private int _autoReloadCount;            // terminal state for the crash-reload loop
+    private const int CreationAborted = unchecked((int)0x80004004);   // E_ABORT
     private Task? _initialization;
 
     /// <summary>Wraps <paramref name="webView"/>. Construct, then <see cref="InitializeAsync"/>, then navigate.</summary>
@@ -142,6 +143,9 @@ public sealed class WebViewHost
     /// handler). A FAILED attempt is never handed back, so a retry is a real retry. UI thread only, hence
     /// no locking around the cache.
     /// </remarks>
+    /// <exception cref="OperationCanceledException">The control was disposed meanwhile: a person closed the window while it
+    /// was starting. Not a failure, so catch it and return rather than show an error.</exception>
+    /// <exception cref="TimeoutException"><see cref="WebViewHostOptions.InitTimeout"/> passed.</exception>
     public Task InitializeAsync()
     {
         // ⚠ Asked HERE rather than cleared from inside the sequence: a failure before the first real
@@ -157,12 +161,15 @@ public sealed class WebViewHost
         using var budget = new CancellationTokenSource(_options.InitTimeout);
         try
         {
+            ObjectDisposedException.ThrowIf(_webView.IsDisposed, _webView);   // before a browser process is asked for
+            BrowserStarts.Began();
             var environment = await (_options.UseSharedEnvironment
                 ? WebViewEnvironment.GetSharedAsync(_options.Environment)
                 : WebViewEnvironment.CreateForCurrentThreadAsync(_options.Environment))
                 .WaitAsync(budget.Token);
 
             await _webView.EnsureCoreWebView2Async(environment).WaitAsync(budget.Token);
+            BrowserStarts.Finished();
 
             ApplySettings();
             // Guarded: a runtime without the profile API costs the setting (the page follows the OS), not the WebView.
@@ -171,6 +178,13 @@ public sealed class WebViewHost
             RegisterResourceServing();
             await InjectScriptsAsync().WaitAsync(budget.Token);
             WireEventPolicies();
+        }
+        // The window closed under it, and WebView2 says so in as many ways as there are steps: an invalid operation, no core
+        // at all, or E_ABORT, its answer to a creation whose window went, which arrives inside the control's own Dispose,
+        // before the control says it is disposing (measured). An app shows a failure to the person, who had only closed the window.
+        catch (Exception ex) when (_webView.IsDisposed || _webView.Disposing || ex.HResult == CreationAborted)
+        {
+            throw new OperationCanceledException("The window closed while its WebView2 was starting.", ex);
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
@@ -617,6 +631,13 @@ public sealed class WebViewHost
                 if (!string.IsNullOrWhiteSpace(module)) detail += $" module='{module}'";
                 return detail;
             });
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+            {
+                // Said as an error: the window stays, blank, and every later launch of the app only brings it forward.
+                Shenora.AppCallback.Log(_log, () => "[Shenora.Windows] The page is gone with its browser process, and this WebView2 control cannot "
+                    + $"show another: open the page again in a new control, from {nameof(WebViewHostOptions)}.{nameof(WebViewHostOptions.OnProcessFailed)}", LogLevel.Error);
+                return;
+            }
             if (!_options.ReloadOnRenderProcessFailure
                 || e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited) return;
 

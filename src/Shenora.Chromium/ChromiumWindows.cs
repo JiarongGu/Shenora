@@ -164,6 +164,9 @@ public sealed unsafe class ChromiumWindows
     /// <summary>Close every open window; the shell quits as the last one goes. Any thread.</summary>
     internal bool CloseAll() => _ui.Post(() => { foreach (var w in _open.Values) w?.Close(); });
 
+    /// <summary>Save every window's size and place now, as its close does. UI thread.</summary>
+    internal void SaveStates() { foreach (var w in _open.Values) w?.SaveState(); }
+
     /// <summary>Is the named window showing? False while it is hidden or not open. UI thread.</summary>
     internal bool IsShowing(string name) => _open.TryGetValue(name, out var w) && w is { IsVisible: true };
 

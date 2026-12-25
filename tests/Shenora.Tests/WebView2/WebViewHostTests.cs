@@ -219,4 +219,23 @@ public class WebViewHostTests
             File.Delete(notAFolder);
         }
     }
+
+    // A person who closes the window while it starts has not met a failure, and an app that shows a box for one showed it to
+    // them: "Operation aborted (0x80004004 (E_ABORT))". Asked of a control already gone, so no browser process is started; one
+    // that goes in the middle is the consumer's to show (dev.mjs consumer webview2).
+    [Fact]
+    public async Task A_window_closed_while_it_starts_is_a_cancellation_not_a_failure()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"shenora-closed-{Guid.NewGuid():N}");
+        var control = new Microsoft.Web.WebView2.WinForms.WebView2();
+        var host = new WebViewHost(control, new WebViewHostOptions
+        {
+            Environment = new WebViewEnvironmentOptions { UserDataFolder = folder },
+            UseSharedEnvironment = false,
+        });
+        control.Dispose();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(host.InitializeAsync);
+        Assert.False(Directory.Exists(folder), "a browser was asked for, for a window that is gone");
+    }
 }

@@ -18,6 +18,9 @@ internal sealed unsafe class ChromiumWindow : IChromiumBrowserHost
     private readonly Func<ChromiumWindow, bool>? _mayClose;
     private bool _enabled = true;   // SetEnabled's, read by MayClose
     private bool _closing;          // inside Close(): CEF asks can_close within window->close()
+#if CEF_WINDOWS
+    private WindowsCloseRequests? _closeRequests;
+#endif
     private readonly ILogger? _log;
     private readonly WindowDelegate _delegate;
     private readonly BrowserViewDelegate _viewDelegate;
@@ -200,11 +203,22 @@ internal sealed unsafe class ChromiumWindow : IChromiumBrowserHost
         return _window->add_overlay_view(_window, view, cef_docking_mode_t.CEF_DOCKING_MODE_CUSTOM, canActivate ? 1 : 0);
     }
 
+    /// <summary>Save the window's size and place now, as its close does. UI thread.</summary>
+    public void SaveState()
+    {
+        if (_window != null) _geometry?.Save(_window);
+    }
+
     /// <summary>CEF asks before the window closes. UI thread.</summary>
     private bool MayClose()
     {
+#if CEF_WINDOWS
+        // The update launcher's, the Task Manager's: it ends the app, whatever a person's close would do here. Refused or
+        // hidden in the tray, the program that asked waits and then kills it.
+        if (_closeRequests is { FromOutside: true }) return true;
+#endif
         // A close nobody asked through Close() is refused while the window's input is taken (an interactive session's
-        // window shows): the window manager's on Linux and macOS, which the title bar offers, and a WM_CLOSE on Windows;
+        // window shows): the window manager's on Linux and macOS, which the title bar offers, and the taskbar's on Windows;
         // the page's own window.close() too. Close() goes through: CEF asks within it (measured on Linux), where
         // _closing marks it.
         if (!_enabled && !_closing) return false;
@@ -486,6 +500,7 @@ internal sealed unsafe class ChromiumWindow : IChromiumBrowserHost
         var hwnd = window->get_window_handle(window);
         _captionHitTest = CaptionHitTest.Attach(hwnd, _captions, _options.FramelessChrome, _log);
         SystemMenu.Ensure(hwnd);
+        _closeRequests = WindowsCloseRequests.Attach(hwnd, _log);
 #endif
         // Without the hit-test, painted buttons would look real and do nothing.
         if (PaintsCaptionButtons && _captionHitTest is not null)
@@ -502,6 +517,10 @@ internal sealed unsafe class ChromiumWindow : IChromiumBrowserHost
     {
         _captionHitTest?.Dispose();
         _captionHitTest = null;
+#if CEF_WINDOWS
+        _closeRequests?.Dispose();
+        _closeRequests = null;
+#endif
         _nativeCaptions?.Dispose();
         _nativeCaptions = null;
         Browser.Bridge.Dispose();
