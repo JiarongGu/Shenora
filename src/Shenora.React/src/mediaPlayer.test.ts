@@ -539,6 +539,39 @@ describe('useMediaPlayer', () => {
     expect(last?.error).toBe('NotAllowedError');
   });
 
+  /** The host's own next command took the play's place: a browser rejects the waiting `play()`, and nothing failed. */
+  it.each([
+    ['another track', MediaPlayerCommands.load, { uri: 'app://files/b.m4a', startAt: 0 }],
+    ['a pause', MediaPlayerCommands.pause, undefined],
+    ['an unload', MediaPlayerCommands.unload, undefined],
+  ])('does not report a play interrupted by %s as a failure', async (_, command, payload) => {
+    const { transport, bus, element } = createFixture();
+    let interrupt: (reason: unknown) => void = () => {};
+    element.play = vi.fn(() => new Promise<void>((_resolve, reject) => { interrupt = reject; }));
+    await send(bus, MediaPlayerCommands.load, { uri: 'app://files/a.m4a', startAt: 0 });
+    await send(bus, MediaPlayerCommands.play);
+
+    await send(bus, command, payload);
+    interrupt(new DOMException('interrupted', 'AbortError'));
+    await new Promise((settled) => setTimeout(settled, 0));
+
+    expect(reports(transport).filter((r) => r.state === 'Failed')).toEqual([]);
+  });
+
+  it('does not lay the failure of the track before on the one that replaced it', async () => {
+    const { transport, bus, element } = createFixture();
+    let fail: (reason: unknown) => void = () => {};
+    element.play = vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; }));
+    await send(bus, MediaPlayerCommands.load, { uri: 'app://files/a.m4a', startAt: 0 });
+    await send(bus, MediaPlayerCommands.play);
+    await send(bus, MediaPlayerCommands.load, { uri: 'app://files/b.m4a', startAt: 0 });
+
+    fail(new DOMException('no source', 'NotSupportedError'));
+    await new Promise((settled) => setTimeout(settled, 0));
+
+    expect(reports(transport).filter((r) => r.state === 'Failed')).toEqual([]);
+  });
+
   /**
    * ⚠ Deliberately NOT `error.message`: browsers put decoder internals and sometimes the full URL there,
    * and this string crosses to the host and can reach a log.

@@ -386,6 +386,15 @@ when you are RUNNING something rather than changing it.
   both closed: it keeps working precisely when the page or the bridge is the suspect, which is when it is
   needed. If the kit ever wants an observable iOS shell, that is the seam.
 
+- 🔴 **`RawMessageReceived` IS NOT ON THE UI THREAD ON ANDROID, and nothing about the event says so.** The page's script waits
+  for the handler as well. `MobileIpcCore.Receive` posts to the UI thread and returns; handle a message anywhere else and
+  a handler reaches UI-affine code from the web view's thread, on Android only. Anything new that hooks an event of the
+  control's owes the same question. Pinned by `MobileIpcBridgeTests`, whose stand-in raises it as each platform does.
+- **`SendRawMessage` with no handler does nothing and says nothing**, so the bridge asks for the handler first and answers
+  false, which the pump counts. A new handler is a new document; a reload inside one view is not told to the host.
+- **What a page starts, its `Unloaded` ends.** The app and its bus outlive the page: a loop started per page and never
+  stopped adds one more at every recreation (the sample's tick did; `Heartbeat`).
+
 - **`Application.Current` is null inside `CreateMauiApp`** (`builder.Build()` makes the MauiApp, not
   the Application) — use `Dispatcher.GetForCurrentThread()`. And the page MUST load the platform's own
   bridge script or `window.HybridWebView` never exists, the page renders fine, and the host sits

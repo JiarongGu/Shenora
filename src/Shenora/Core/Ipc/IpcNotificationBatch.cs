@@ -24,6 +24,13 @@ public sealed class IpcNotificationBatch
     [JsonPropertyName("payload")]
     public required IReadOnlyList<IpcNotification> Payload { get; init; }
 
+    /// <summary>
+    /// How many notifications were LOST since the batch before this one: the queue overflowed, or a payload could not be
+    /// written. Null, so absent on the wire, when none were. A client folding events into state must reload it.
+    /// </summary>
+    [JsonPropertyName("dropped")]
+    public long? Dropped { get; init; }
+
     /// <summary>Flush time.</summary>
     [JsonPropertyName("timestamp")]
     public DateTimeOffset Timestamp { get; init; } = DateTimeOffset.UtcNow;

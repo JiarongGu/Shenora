@@ -25,7 +25,7 @@ silently when the kit moves.
 | request, page → host | `{ id, module, type, scope?, payload?, timestamp }` | `src/Shenora/Core/Ipc/IpcRequest.cs`, read by `IpcWire.ReadRequest` (case-insensitive names, unknown names ignored) | `IpcRequest` |
 | response, host → page | `{ category: "ipc", id, success, data?, error? }` | `IpcResponse.cs` | `IpcResponse` |
 | error | `{ code, message?, parameters? }`; `code` doubles as an i18n key | `IpcError.cs` | `IpcError` |
-| events, host → page | `{ category: "notification", id, payload: [ { module, type, payload?, scope? } … ], timestamp }` | `IpcNotificationBatch.cs`, `IpcNotification.cs` | `IpcNotificationBatch` |
+| events, host → page | `{ category: "notification", id, payload: [ { module, type, payload?, scope? } … ], timestamp, dropped? }`; `dropped` counts what the host lost since its last batch | `IpcNotificationBatch.cs`, `IpcNotification.cs` | `IpcNotificationBatch` |
 | handshake | request `SHENORA` / `READY`, answered with `ShellInfo { name, capabilities[] }` | `IpcHostBridge.HandshakeModule`/`HandshakeType`, `ShellInfo.cs`, `Core/Shell/ShellCapability.cs` | `HANDSHAKE_MODULE`, `ShellInfo` |
 
 The C# and TS halves are pinned to each other by `tests/Shenora.Tests/Ipc/WireMirrorTests.cs`.
@@ -42,9 +42,15 @@ The C# and TS halves are pinned to each other by `tests/Shenora.Tests/Ipc/WireMi
   (`IpcHostBridge.HandleIncomingAsync`).
 - **Error codes** (`IpcErrorCodes`): `UNKNOWN_ERROR`, `NO_HANDLER`, `NO_ROUTE`, `SCOPE_REQUIRED`,
   `OPERATION_CANCELLED`, `MISSING_PAYLOAD_VALUE`, `INVALID_PAYLOAD_VALUE`, `CAPABILITY_NOT_SUPPORTED`; the
-  page adds `TIMEOUT` and `NO_TRANSPORT`, which never come from the host (`ClientOnlyIpcErrorCodes`).
+  page adds `TIMEOUT`, `NO_TRANSPORT` (never sent) and `DISCONNECTED` (sent, the end unknown), which never come from the
+  host (`ClientOnlyIpcErrorCodes`).
+- **A request's `id` is the sender's to keep unique, across page loads too.** A reload does not stop a handler, so an id
+  counted from 1 on each load meets the answer to the last page's request, and two requests under way with one id are
+  tracked as one. `@shenora/react` makes random ones; a client of your own must as well.
+- **A request is stopped by `SHENORA.REQUESTS` / `CANCEL { requestId }`**, and its OWN response then says whether it was.
 - **Events always arrive batched**, and none is delivered before the page's `READY`: until then they are
-  queued (`NotificationPump`, `MaxQueued` 10,000, oldest dropped first).
+  queued (`NotificationPump`, `MaxQueued` 10,000, oldest dropped first). A page that folds events into state reloads it
+  when a batch carries `dropped`; the lost ones are not sent again.
 
 ## What is incidental — do not build on it
 

@@ -230,14 +230,20 @@ services.AddIpcModule<SettingsModule>();
 **Page side**, through `@shenora/react`. The contract names mirror the C# names exactly — that is a rule,
 not a coincidence, and tripwires keep the two halves in step.
 
-**Two things worth knowing before your first route:**
+**Three things worth knowing before your first route:**
 
 - **Raw exception text never crosses the wire.** A `ShenoraException` carries your own code and
-  parameters; anything else becomes `UNKNOWN_ERROR` plus the type name, with the detail in the host log.
+  parameters; anything else becomes `UNKNOWN_ERROR` plus the type name, with the detail in the host log. That is the
+  logging your app registers, such as `builder.Services.AddLogging(l => l.AddConsole())` with
+  `Microsoft.Extensions.Logging.Console`: register one first, or a route's exception is told to nobody.
   ⚠ Never build one from `ex.Message` — that turns the sanctioned channel into a bypass.
+- **A module that emits hands the bus on.** `context.Publish("CHANGED", settings)` reaches the page's
+  `useShenoraEvent('SETTINGS', 'CHANGED', …)`, from a module declared
+  `class SettingsModule(IEventBus events) : ModuleBase(events: events)`. Without the bus the call throws.
 - **Long work needs no extra plumbing.** `context.Report(new IpcProgress(40, 100, "steps"))` reports on
   the *current* request. The host stays silent for the first 50 ms, so a fast request emits nothing at
-  all. Pair it with `useShenoraRequests()` on the page.
+  all. On the page, `useShenoraInvoke('MODULE', 'TYPE')` gives one such request its progress and a stop button, and
+  `useShenoraRequests()` lists every one in flight. Pass the route's `cancellationToken` on, or the stop does nothing.
 
 Adding a route the client will name touches a chain with gates that fail late — the walkthrough is
 `/new-ipc-module` in this repo, and [ADOPTION.md Stage 3](ADOPTION.md) for an existing app.

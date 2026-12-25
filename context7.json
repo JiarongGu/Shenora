@@ -30,7 +30,9 @@
     "A host route is a class derived from `ModuleBase` that names its `ModuleName` and switches on `request.Type`, registered with `services.AddIpcModule<T>()`.",
     "The page calls a route with `getBridge().invoke(module, type, { payload })`: the payload goes in the options object, and the module and type strings must match the host's exactly.",
     "For an error the page should show, throw `ShenoraException`: its code, parameters and message cross verbatim, so never build one from `ex.Message`. Any other arrives as `UNKNOWN_ERROR` with only its type name, a cancellation as `OPERATION_CANCELLED`.",
-    "Keep `invoke` for quick calls: a route's synchronous part runs on the shell's UI thread. Start slow work with `post`, report with `context.Report(…)` and `context.Publish(…)`, and read it with `useShenoraEvent` or `useShenoraRequests()`.",
+    "A route's code before its first `await` runs on the shell's UI thread, for `invoke` and `post` alike: hand slow work off, and pass the `CancellationToken` on, or a stop never reaches it.",
+    "Await one slow request with `useShenoraInvoke` (progress, a stop, no time limit). Start work many components watch with `post`, report by `context.Report(…)` and `context.Publish(…)`, read by `useShenoraEvent`, a store or `useShenoraRequests()`.",
+    "Send a command again only on `NO_TRANSPORT`, which means it never left the page. After `DISCONNECTED` or `TIMEOUT` it may have run, so read the host's state first.",
     "Call `getBridge().notifyReady()` once at page start: the host holds its events until then. It resolves to the `ShellInfo` the app declared (the `Shell` option of its shell or IPC bridge), or `undefined` when it declared none.",
     "Show a feature when `ShellInfo.capabilities` names it, never by sniffing the OS or the user agent.",
     "App logic for every shell goes in a plain `net10.0` project that references only `Shenora` and injects the contracts (`IUiDispatcher`, `IFileDialogs`, `IClipboardService`, `IUrlLauncher`); a WinForms, WebView2 or MAUI type there breaks the other shells."

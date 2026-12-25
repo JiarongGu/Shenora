@@ -133,6 +133,7 @@ sealed class Shenora.Core.Ipc.IpcNotification
   [JsonPropertyName("type")] public required string Type { get; init; }
 sealed class Shenora.Core.Ipc.IpcNotificationBatch
   [JsonPropertyName("category")] public string Category { get; }
+  [JsonPropertyName("dropped")] public long? Dropped { get; init; }
   [JsonPropertyName("id")] public string Id { get; init; }
   [JsonPropertyName("payload")] public required System.Collections.Generic.IReadOnlyList<Shenora.Core.Ipc.IpcNotification> Payload { get; init; }
   [JsonPropertyName("timestamp")] public System.DateTimeOffset Timestamp { get; init; }
@@ -246,6 +247,7 @@ sealed class Shenora.Core.Ipc.NotificationPump : System.IDisposable
   public .ctor(Shenora.Core.Ipc.NotificationPumpOptions options)
   public Shenora.Core.Ipc.NotificationPumpReport Report()
   public System.TimeSpan FlushInterval { get; }
+  public bool Flush(System.Func<string, bool> send)
   public bool IsOpen { get; }
   public bool TryDrainBatch(out string? json)
   public int PendingCount { get; }
@@ -276,6 +278,7 @@ struct Shenora.Core.Ipc.NotificationPumpReport : System.IEquatable<Shenora.Core.
   public long Delivered { get; init; }
   public long Filtered { get; init; }
   public long Overflowed { get; init; }
+  public long Unsent { get; init; }
   public long Unserializable { get; init; }
   public override bool Equals(object obj)
   public override int GetHashCode()

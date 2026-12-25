@@ -7,9 +7,13 @@ import {
   HANDSHAKE_TYPE,
   IpcCategories,
   IpcErrorCodes,
+  IpcRequestEventTypes,
+  IpcRequestRoutes,
+  IpcRequestsModuleName,
   type IpcError,
   type IpcNotificationBatch,
   type IpcRequest,
+  type IpcRequestStatus,
   type IpcResponse,
   type ShellInfo,
 } from './types.js';
@@ -51,6 +55,12 @@ export interface ShenoraBridgeOptions {
    * id only loses its error report.
    */
   maxTrackedPosts?: number;
+
+  /**
+   * The host module a request's cancel and progress travel through (see {@link InvokeOptions}). Must match the host's
+   * `IpcRequestTrackerOptions.ModuleName`; default `'SHENORA.REQUESTS'` on both sides.
+   */
+  requestsModule?: string;
 }
 
 /** A one-way {@link ShenoraBridge.post} whose host handler answered with a failure. */
@@ -62,8 +72,16 @@ export interface PostFailure {
   error: IpcError;
 }
 
+/**
+ * How a request really ended, told to {@link InvokeOptions.onLateResponse} after its caller gave up on it. A handler
+ * that stopped answers `OPERATION_CANCELLED`; `DISCONNECTED` means nobody will ever know.
+ */
+export type LateResponse<TData = unknown> =
+  | { success: true; data: TData }
+  | { success: false; error: ShenoraError };
+
 /** Per-call inputs for {@link ShenoraBridge.invoke}. */
-export interface InvokeOptions<TPayload = unknown> {
+export interface InvokeOptions<TPayload = unknown, TData = unknown> {
   payload?: TPayload;
   /** Optional app-defined routing scope. */
   scope?: string;
@@ -71,8 +89,29 @@ export interface InvokeOptions<TPayload = unknown> {
    * Overrides the bridge's default timeout. `Infinity` waits without one, for a request that waits on a
    * PERSON (a dialog, a confirmation): any limit there rejects a page whose host is still waiting. A delay
    * longer than a timer can hold (2^31−1 ms) means the same, where `setTimeout` would fire it at once.
+   *
+   * ⚠ A timeout does not stop the handler. For a deadline that does, pass `signal: AbortSignal.timeout(ms)`.
    */
   timeoutMs?: number;
+  /**
+   * Abandons the request. The promise rejects with `OPERATION_CANCELLED` at once, and the host is asked to cancel the
+   * handler, which sees it on its `CancellationToken`. A signal already aborted sends nothing.
+   *
+   * ⚠ Cancelling is a request, not an undo: a handler past its last token check still finishes. Pass
+   * {@link onLateResponse} to hear which it was.
+   */
+  signal?: AbortSignal;
+  /**
+   * Each snapshot of THIS request while the caller waits: progress, detail and state, as the host reports them. Lost
+   * notifications are made good by asking the host for the current one. The first comes once the request has outlived
+   * the host's grace period (50 ms), so a quick request never calls it, nor does a host without request tracking.
+   */
+  onProgress?: (status: IpcRequestStatus) => void;
+  /**
+   * How a request that was given up on (aborted or timed out) really ended. Called once, after the promise rejected,
+   * and never for a request its caller waited out. Without it the late answer is dropped.
+   */
+  onLateResponse?: (response: LateResponse<TData>) => void;
 }
 
 /** Per-call inputs for {@link ShenoraBridge.post}. */
@@ -82,13 +121,50 @@ export interface PostOptions<TPayload = unknown> {
   scope?: string;
 }
 
+/** A request the host has still to answer. Its caller waits, or gave up and asked to hear the end anyway. */
 interface PendingRequest {
+  module: string;
+  type: string;
   resolve: (data: unknown) => void;
-  reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout> | undefined;
+  reject: (error: unknown) => void;
+  /** Leaves the timer, the caller's signal and the event bus, all of which may outlive this request. */
+  release: () => void;
 }
 
-const newId = (): string => randomId();
+/** A client-side failure of one request, in the shape a host failure has. */
+const failure = (code: string, module: string, type: string, what: string): ShenoraError => new ShenoraError({
+  code,
+  message: `${module}.${type} ${what}`,
+  parameters: { module, type },
+});
+
+/** What a browser fallback threw, which may be anything, in the shape a host failure has. */
+const asShenoraError = (error: unknown): ShenoraError => (error instanceof ShenoraError ? error : new ShenoraError({
+  code: IpcErrorCodes.unknownError,
+  message: error instanceof Error ? error.message : String(error),
+}));
+
+/** Run one of the caller's callbacks: a throw in it is its own bug, and must not break the bridge's handling. */
+const notify = <T>(callback: (value: T) => void, value: T, module: string, type: string): void => {
+  try {
+    callback(value);
+  } catch (error) {
+    console.error(`[shenora] a callback for ${module}.${type} failed:`, error);
+  }
+};
+
+const envelope = <TPayload>(module: string, type: string, options: PostOptions<TPayload>): IpcRequest<TPayload> => ({
+  id: randomId(),
+  module,
+  type,
+  scope: options.scope,
+  payload: options.payload,
+  timestamp: new Date().toISOString(),
+});
+
+/** The caller's own abort: it is told at once, whatever the handler does next. */
+const cancelledError = (module: string, type: string): ShenoraError =>
+  failure(IpcErrorCodes.operationCancelled, module, type, 'was cancelled by its caller.');
 
 /** The longest delay `setTimeout` honours; it fires a longer one at once. */
 const MAX_TIMER_MS = 2_147_483_647;
@@ -117,6 +193,7 @@ export class ShenoraBridge {
   // A Map for its insertion-ordered keys, so the cap can evict the oldest.
   private readonly unawaited = new Map<string, { module: string; type: string }>();
   private readonly maxTrackedPosts: number;
+  private readonly requestsModule: string;
   private readonly onPostError: (failure: PostFailure) => void;
   private readonly unsubscribe?: () => void;
   private disposed = false;
@@ -128,6 +205,7 @@ export class ShenoraBridge {
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 30_000;
     this.fallback = options.fallback;
     this.maxTrackedPosts = options.maxTrackedPosts ?? 256;
+    this.requestsModule = options.requestsModule ?? IpcRequestsModuleName;
     this.onPostError = options.onPostError
       ?? ((failure) => console.error(
         `[shenora] ${failure.module}.${failure.type} (post) failed: ${failure.error.code}`,
@@ -145,100 +223,165 @@ export class ShenoraBridge {
   }
 
   /**
-   * Send a request and await its typed response data. A failed response rejects with the
-   * structured {@link ShenoraError} (code + parameters); no response within the timeout
-   * rejects with code `TIMEOUT`; no transport and no fallback rejects with `NO_TRANSPORT`.
+   * Send a request and await its typed response data. It rejects with a {@link ShenoraError} whose code says what is
+   * known about the work:
+   * - the host's own code: the handler failed, or was cancelled from elsewhere (`OPERATION_CANCELLED`);
+   * - `OPERATION_CANCELLED` from {@link InvokeOptions.signal}, or `TIMEOUT`: the CALLER stopped waiting, and
+   *   {@link InvokeOptions.onLateResponse} hears the end;
+   * - `NO_TRANSPORT`: never sent, so nothing ran;
+   * - `DISCONNECTED`: sent, and the bridge was disposed or the channel failed before the answer. It may have run.
    */
   invoke<TData = unknown, TPayload = unknown>(
     module: string,
     type: string,
-    options: InvokeOptions<TPayload> = {},
+    options: InvokeOptions<TPayload, TData> = {},
   ): Promise<TData> {
     if (this.disposed) {
       // Fail fast: the transport subscription is gone, so a response could never correlate and the
       // call would otherwise burn the full timeout.
-      return Promise.reject(new ShenoraError({
-        code: IpcErrorCodes.noTransport,
-        message: `Bridge disposed — ${module}.${type} cannot be sent.`,
-      }));
+      return Promise.reject(failure(
+        IpcErrorCodes.noTransport, module, type, 'cannot be sent: the bridge is disposed.'));
+    }
+    if (options.signal?.aborted) return Promise.reject(cancelledError(module, type));
+
+    const request = envelope(module, type, options);
+    if (this.transport) {
+      const transport = this.transport;
+      return this.track(request, options, '', () => transport.post(JSON.stringify(request)));
     }
 
-    const request: IpcRequest<TPayload> = {
-      id: newId(),
-      module,
-      type,
-      scope: options.scope,
-      payload: options.payload,
-      timestamp: new Date().toISOString(),
-    };
+    if (!this.fallback) {
+      return Promise.reject(failure(IpcErrorCodes.noTransport, module, type,
+        'cannot be sent: this page is not inside a Shenora host, and no fallback is configured.'));
+    }
+    let result: unknown;
+    try {
+      result = this.fallback(request as IpcRequest);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    // Only a thenable can keep the caller waiting; a plain value has already settled.
+    if (!isThenable(result)) return Promise.resolve(result as TData);
+    const answer = result;
+    return this.track(request, options, ' (in the configured fallback)', () => void answer.then(
+      (data) => this.settle(request.id, (entry) => entry.resolve(data)),
+      (error: unknown) => this.settle(request.id, (entry) => entry.reject(error))));
+  }
 
+  /** The one lifecycle of a request that can be waited for, whoever answers it: `send` starts it, {@link settle} ends it. */
+  private track<TData, TPayload>(
+    request: IpcRequest<TPayload>,
+    options: InvokeOptions<TPayload, TData>,
+    where: string,
+    send: () => void,
+  ): Promise<TData> {
+    const { id, module, type } = request;
+    const { signal, onProgress, onLateResponse } = options;
     const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
-    // Written so NaN stays bounded: it fires at once, as it always has, rather than waiting forever.
-    const bounded = !(timeoutMs > MAX_TIMER_MS);
-
-    if (!this.transport) {
-      if (this.fallback) {
-        let result: unknown;
-        try {
-          result = this.fallback(request as IpcRequest);
-        } catch (error) {
-          return Promise.reject(error);
-        }
-        // An async fallback is raced against the timeout too, or one that never settles hangs the
-        // caller forever. Only a thenable needs racing; a plain value has already settled.
-        if (!isThenable(result) || !bounded) return Promise.resolve(result) as Promise<TData>;
-        // ⚠ The loser's timer is cleared in `finally` — otherwise every call holds a live timer, and
-        // its closure, for the full timeout.
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        return Promise.race([
-          Promise.resolve(result) as Promise<TData>,
-          new Promise<TData>((_, reject) => {
-            timer = setTimeout(() => reject(new ShenoraError({
-              code: IpcErrorCodes.timeout,
-              message: `${module}.${type} timed out after ${timeoutMs} ms (in the configured fallback).`,
-              parameters: { module, type },
-            })), timeoutMs);
-          }),
-        ]).finally(() => clearTimeout(timer));
-      }
-      return Promise.reject(new ShenoraError({
-        code: IpcErrorCodes.noTransport,
-        message: `No transport for ${module}.${type} — not inside a Shenora host, and no fallback is configured.`,
-      }));
-    }
 
     return new Promise<TData>((resolve, reject) => {
-      const timer = !bounded ? undefined : setTimeout(() => {
-        this.pending.delete(request.id);
-        reject(new ShenoraError({
-          code: IpcErrorCodes.timeout,
-          message: `${module}.${type} timed out after ${timeoutMs} ms.`,
-          parameters: { module, type },
-        }));
-      }, timeoutMs);
+      const cleanups: (() => void)[] = [];
+      const release = (): void => { for (const cleanup of cleanups.splice(0)) cleanup(); };
 
-      this.pending.set(request.id, {
-        resolve: (data) => resolve(data as TData),
-        reject,
-        timer,
-      });
+      const giveUp = (error: ShenoraError): void => {
+        release();
+        if (onLateResponse) {
+          const tell = (response: LateResponse<TData>): void => notify(onLateResponse, response, module, type);
+          this.pending.set(id, {
+            module,
+            type,
+            resolve: (data) => tell({ success: true, data: data as TData }),
+            reject: (late) => tell({ success: false, error: asShenoraError(late) }),
+            release,
+          });
+        } else {
+          this.pending.delete(id);
+        }
+        reject(error);
+      };
+
+      this.pending.set(id, { module, type, resolve: (data) => resolve(data as TData), reject, release });
+
+      // Written so NaN stays bounded: it fires at once, as it always has, rather than waiting forever.
+      if (!(timeoutMs > MAX_TIMER_MS)) {
+        const timer = setTimeout(
+          () => giveUp(failure(IpcErrorCodes.timeout, module, type, `timed out after ${timeoutMs} ms${where}.`)),
+          timeoutMs);
+        cleanups.push(() => clearTimeout(timer));
+      }
+      if (signal) {
+        const onAbort = (): void => {
+          giveUp(cancelledError(module, type));
+          this.cancelOnHost(id);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        cleanups.push(() => signal.removeEventListener('abort', onAbort));
+      }
+      if (onProgress) {
+        cleanups.push(this.watch(id, (status) => notify(onProgress, status, module, type)));
+      }
 
       try {
-        this.transport!.post(JSON.stringify(request));
+        send();
       } catch (error) {
-        clearTimeout(timer);
-        this.pending.delete(request.id);
-        reject(error instanceof Error ? error : new Error(String(error)));
+        this.settle(id, (entry) => entry.reject(failure(IpcErrorCodes.noTransport, module, type,
+          `could not be sent: ${error instanceof Error ? error.message : String(error)}`)));
       }
     });
   }
 
+  /** End a request once; false when it was not waiting, or not ours. */
+  private settle(id: string, end: (entry: PendingRequest) => void): boolean {
+    const entry = this.pending.get(id);
+    if (!entry) return false;
+    this.pending.delete(id);
+    entry.release();
+    end(entry);
+    return true;
+  }
+
+  /** Follow one request's snapshots until the returned cleanup runs. */
+  private watch(id: string, told: (status: IpcRequestStatus) => void): () => void {
+    let watching = true;
+    const offUpdates = this.eventBus.subscribe<IpcRequestStatus>(
+      this.requestsModule, IpcRequestEventTypes.Updated,
+      ({ payload }) => { if (payload?.id === id) told(payload); });
+    // The lost ones may include this request's last word, and nothing would send it again.
+    const offLoss = this.eventBus.subscribeToLoss(() => {
+      this.invoke<IpcRequestStatus[]>(this.requestsModule, IpcRequestRoutes.List).then(
+        (all) => {
+          const now = watching && Array.isArray(all) ? all.find((status) => status.id === id) : undefined;
+          if (now) told(now);
+        },
+        () => { /* No worse than before the question: the next snapshot, or the answer, still comes. */ });
+    });
+    return () => {
+      watching = false;
+      offUpdates();
+      offLoss();
+    };
+  }
+
   /**
-   * Send WITHOUT awaiting a reply, and return the request id.
+   * Ask the host to cancel a request this page gave up on. The answer to THIS is nobody's: the request's own answer
+   * says what happened, and a host without request tracking refuses the route, which is no failure worth reporting.
+   */
+  private cancelOnHost(requestId: string): void {
+    if (this.disposed || !this.transport) return;
+    try {
+      this.transport.post(JSON.stringify(
+        envelope(this.requestsModule, IpcRequestRoutes.Cancel, { payload: { requestId } })));
+    } catch {
+      // The channel is gone, and the host's own teardown cancels what it was running.
+    }
+  }
+
+  /**
+   * Send WITHOUT awaiting a reply, and return the request id: for work that streams its results back as
+   * notifications (D23), and for a command nobody waits on. One slow request somebody does wait on is
+   * {@link invoke} with a `signal`.
    *
-   * This is the default shape for a desktop shell and {@link invoke} is the special case (D23):
-   * reserve `invoke` for calls that are quick AND safe on the host's UI thread, and post everything
-   * else, streaming results back as notifications.
+   * ⚠ Awaited or not, a handler's code before its first `await` runs on the host's UI thread.
    *
    * A failed response is reported through `onPostError` (default `console.error`) rather than
    * dropped. The id is remembered for that — see {@link ShenoraBridgeOptions.maxTrackedPosts}. No
@@ -249,15 +392,7 @@ export class ShenoraBridge {
    * across a {@link configureBridge} swap looks like it is still sending. `isAvailable` is the check.
    */
   post<TPayload = unknown>(module: string, type: string, options: PostOptions<TPayload> = {}): string {
-    const request: IpcRequest<TPayload> = {
-      id: newId(),
-      module,
-      type,
-      scope: options.scope,
-      payload: options.payload,
-      timestamp: new Date().toISOString(),
-    };
-
+    const request = envelope(module, type, options);
     if (this.disposed || !this.transport) return request.id;
 
     // Remembered ONLY to report a failure, drop-oldest at the cap.
@@ -320,15 +455,14 @@ export class ShenoraBridge {
     return this.shellInfo;
   }
 
-  /** Reject everything in flight and detach from the transport. */
+  /** Reject everything in flight with `DISCONNECTED` and detach from the transport. */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.unsubscribe?.();
-    for (const [id, entry] of this.pending) {
-      clearTimeout(entry.timer);
-      entry.reject(new ShenoraError({ code: IpcErrorCodes.noTransport, message: 'Bridge disposed.' }));
-      this.pending.delete(id);
+    for (const id of [...this.pending.keys()]) {
+      this.settle(id, (entry) => entry.reject(failure(IpcErrorCodes.disconnected, entry.module, entry.type,
+        'was not answered before the bridge was disposed. It may still have run.')));
     }
     // Pure bookkeeping with nothing to settle — dropped so a disposed bridge holds no references.
     this.unawaited.clear();
@@ -347,41 +481,33 @@ export class ShenoraBridge {
     // out of a transport listener, i.e. an uncaught page error with no caller to catch it. Anything
     // that is not an object simply is not ours.
     if (parsed === null || typeof parsed !== 'object') return;
-    const envelope = parsed as { category?: string };
+    const { category } = parsed as { category?: string };
 
-    if (envelope.category === IpcCategories.ipc) {
+    if (category === IpcCategories.ipc) {
       const response = parsed as IpcResponse;
       if (typeof response.id !== 'string') return;
-      const entry = this.pending.get(response.id);
-      if (!entry) {
-        // No pending call. Either this answers a one-way `post`, whose FAILURE must be surfaced
-        // because there is no promise to reject, or it is a late/foreign response, which stays
-        // ignored.
-        const posted = this.unawaited.get(response.id);
-        if (posted) {
-          this.unawaited.delete(response.id);
-          if (!response.success) {
-            this.onPostError({
-              module: posted.module,
-              type: posted.type,
-              id: response.id,
-              error: response.error ?? { code: IpcErrorCodes.unknownError },
-            });
-          }
-        }
-        return;
-      }
-      this.pending.delete(response.id);
-      clearTimeout(entry.timer);
-      if (response.success) {
-        entry.resolve(response.data);
-      } else {
-        entry.reject(new ShenoraError(response.error ?? { code: IpcErrorCodes.unknownError }));
+      const answered = this.settle(response.id, (entry) => {
+        if (response.success) entry.resolve(response.data);
+        else entry.reject(new ShenoraError(response.error ?? { code: IpcErrorCodes.unknownError }));
+      });
+      if (answered) return;
+      // Either this answers a one-way `post`, whose FAILURE must be surfaced because there is no promise to reject, or
+      // it is foreign, or late for a caller who did not ask to hear it, and stays ignored.
+      const posted = this.unawaited.get(response.id);
+      if (!posted) return;
+      this.unawaited.delete(response.id);
+      if (!response.success) {
+        this.onPostError({
+          module: posted.module,
+          type: posted.type,
+          id: response.id,
+          error: response.error ?? { code: IpcErrorCodes.unknownError },
+        });
       }
       return;
     }
 
-    if (envelope.category === IpcCategories.notification) {
+    if (category === IpcCategories.notification) {
       // Always a batch (a single notification is a batch of one) — unbundle in order.
       const batch = parsed as IpcNotificationBatch;
       if (!Array.isArray(batch.payload)) return;
@@ -389,6 +515,11 @@ export class ShenoraBridge {
         if (item && typeof item.module === 'string' && typeof item.type === 'string') {
           this.eventBus.emit({ module: item.module, type: item.type, payload: item.payload, scope: item.scope });
         }
+      }
+      // AFTER the batch: a store reloads on this, and must not fold these older events over the fresh snapshot.
+      if (typeof batch.dropped === 'number' && batch.dropped > 0) {
+        console.warn(`[shenora] the host lost ${batch.dropped} notification(s); stores with a snapshot reload.`);
+        this.eventBus.reportLoss(batch.dropped);
       }
     }
     // Unknown categories: not ours — ignore (forward compatibility).

@@ -126,6 +126,10 @@ public sealed class PortableSampleModule(
             case "SCHEDULE_DEMO":
                 return ScheduleDemo();
 
+            // One slow REQUEST the page waits on and can stop. What makes it stoppable is the token, and only that.
+            case "SLOW_WORK":
+                return await SlowWorkAsync(request, context, cancellationToken);
+
             // The media decision, from PORTABLE logic — which is the point of the route existing (D41).
             // `Shenora.Modules.Media` is net10.0, so this compiles here, on the desktop shell and on both mobile
             // shells with no `#if`; the moment someone reaches for a platform media type instead, THIS
@@ -147,6 +151,34 @@ public sealed class PortableSampleModule(
             default:
                 throw UnknownType(request);
         }
+    }
+
+    /// <summary>
+    /// Reports each step, and shows both ways a stop can go. Watching the token, it stops within a step and takes a
+    /// moment to put things back, which the page shows as <c>stopping</c>. With <c>finishAnyway</c> it is the handler
+    /// past its last token check: it was told to stop, it finishes, and its answer reaches the page all the same.
+    /// </summary>
+    private static async Task<object> SlowWorkAsync(IpcRequest request, IModuleContext context, CancellationToken cancellationToken)
+    {
+        var steps = PayloadHelper.GetRequiredValue<int>(request.Payload, "steps");
+        var stepTime = TimeSpan.FromMilliseconds(PayloadHelper.GetRequiredValue<int>(request.Payload, "stepMs"));
+        var watched = PayloadHelper.GetOptionalValue<bool>(request.Payload, "finishAnyway") ? CancellationToken.None : cancellationToken;
+
+        try
+        {
+            for (var step = 1; step <= steps; step++)
+            {
+                await Task.Delay(stepTime, watched);
+                context.Report(new IpcProgress(step, steps, "steps"));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // ⚠ Not the token: it has fired, so awaiting on it would skip the very work it is here for.
+            await Task.Delay(stepTime, CancellationToken.None);
+            throw;   // the kit answers OPERATION_CANCELLED, which is how the page knows it really stopped
+        }
+        return new { Steps = steps, ToldToStop = cancellationToken.IsCancellationRequested };
     }
 
     /// <summary>

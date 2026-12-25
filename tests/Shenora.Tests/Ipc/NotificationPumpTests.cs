@@ -59,6 +59,62 @@ public class NotificationPumpTests
         Assert.Contains("THREE", json);
     }
 
+    /// <summary>The page folds events into state, so an overflow it is not told about leaves it wrong for good.</summary>
+    [Fact]
+    public void A_batch_says_how_many_were_lost_before_it_and_only_once()
+    {
+        using var pump = Pump(new NotificationPumpOptions { MaxQueued = 1 });
+        pump.Enqueue(Note(type: "ONE"));
+        pump.Enqueue(Note(type: "TWO"));
+        pump.Enqueue(Note(type: "THREE"));
+        pump.Open();
+
+        Assert.True(pump.TryDrainBatch(out var json));
+        Assert.Contains("\"dropped\":2", json);
+
+        pump.Enqueue(Note(type: "FOUR"));
+        Assert.True(pump.TryDrainBatch(out json));
+        Assert.DoesNotContain("dropped", json);
+    }
+
+    /// <summary>A drain that writes nothing cannot say so, and the loss must not vanish with it.</summary>
+    [Fact]
+    public void A_loss_no_batch_could_carry_is_told_by_the_next_one()
+    {
+        using var pump = Pump();
+        pump.Open();
+        pump.Enqueue(Note(payload: new { Bad = (Action)(() => { }) }));
+        Assert.False(pump.TryDrainBatch(out _));
+
+        pump.Enqueue(Note(type: "NEXT"));
+        Assert.True(pump.TryDrainBatch(out var json));
+        Assert.Contains("\"dropped\":1", json);
+    }
+
+    /// <summary>A drained batch exists nowhere else, so one the client could not be given is lost whether it threw or refused.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_batch_that_could_not_be_sent_is_told_by_the_next_one_with_what_it_was_to_tell(bool throws)
+    {
+        using var pump = Pump(new NotificationPumpOptions { MaxQueued = 2 });
+        pump.Enqueue(Note(type: "OVERFLOWED"));
+        pump.Enqueue(Note(type: "ONE"));
+        pump.Enqueue(Note(type: "TWO"));
+        pump.Open();
+
+        Assert.False(pump.Flush(_ => throws ? throw new InvalidOperationException("page gone") : false));
+        Assert.Equal((0L, 2L), (pump.Report().Delivered, pump.Report().Unsent));
+
+        var sent = new List<string>();
+        bool Send(string json) { sent.Add(json); return true; }
+        Assert.False(pump.Flush(Send));   // the batch is not sent twice
+        pump.Enqueue(Note(type: "NEXT"));
+        Assert.True(pump.Flush(Send));
+        Assert.Contains("\"dropped\":3", Assert.Single(sent));
+        Assert.Equal((1L, 2L), (pump.Report().Delivered, pump.Report().Unsent));
+    }
+
     /// <summary>
     /// 🔴 The pump is where a notification dies, and every way it dies used to be SILENT — so from the
     /// page, "nothing was emitted", "your own filter rejected it" and "the gate never opened" were the

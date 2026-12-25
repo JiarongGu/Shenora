@@ -1,3 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Shenora.Tests.TestSupport;
 using Shenora.Core.Ipc;
 
@@ -103,5 +106,85 @@ public class ModuleBaseTests
         Assert.True(handled.Success);
         Assert.Equal("pong", handled.Data);
         Assert.Equal(IpcErrorCodes.NoHandler, other.Error!.Code);
+    }
+
+    // What a route threw is the host's to know and nobody else's: the page gets a code and a type name. A module that
+    // passed no logger, as every one in the documentation, used to keep it from the host as well.
+
+    /// <summary>A module that logs a line of its own and throws, with the logger it is given, if any.</summary>
+    private sealed class FailingFacade(ILogger? logger = null) : ModuleBase(logger)
+    {
+        public override string ModuleName => "FAILING";
+
+        protected override Task<object?> RouteMessageAsync(IpcRequest request, IModuleContext context, CancellationToken cancellationToken)
+        {
+            context.Logger.LogInformation("about to fail");
+            throw new InvalidOperationException("secret detail");
+        }
+    }
+
+    /// <summary>Every line logged, with what was thrown.</summary>
+    private sealed class HostLog : ILogger<MessageDispatcher>
+    {
+        public string Text { get; private set; } = "";
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Text += $"{logLevel} {formatter(state, exception)} {exception?.Message}\n";
+    }
+
+    private static async Task<string> HostLogOf(FailingFacade module)
+    {
+        var host = new HostLog();
+        var dispatcher = new MessageDispatcher(host).MapModule(module);
+
+        var response = await dispatcher.DispatchAsync(new IpcRequest { Module = "FAILING", Type = "ANY" });
+
+        Assert.Equal(IpcErrorCodes.UnknownError, response.Error!.Code);
+        Assert.DoesNotContain("secret detail", IpcJson.Serialize(response));
+        return host.Text;
+    }
+
+    [Fact]
+    public async Task What_a_route_threw_is_in_the_hosts_log_when_its_module_was_given_no_logger()
+    {
+        var log = await HostLogOf(new FailingFacade());
+
+        Assert.Contains("secret detail", log);
+        Assert.Contains("FAILING/ANY", log);
+        Assert.Contains("about to fail", log);   // IModuleContext.Logger is the same one
+    }
+
+    [Fact]
+    public async Task A_module_with_a_logger_of_its_own_keeps_to_it()
+    {
+        var own = new HostLog();
+
+        var log = await HostLogOf(new FailingFacade(own));
+
+        Assert.Contains("secret detail", own.Text);
+        Assert.DoesNotContain("secret detail", log);
+        Assert.DoesNotContain("about to fail", log);
+    }
+
+    [Fact]
+    public async Task A_module_given_the_null_logger_stays_silent()
+    {
+        Assert.DoesNotContain("secret detail", await HostLogOf(new FailingFacade(NullLogger.Instance)));
+    }
+
+    [Fact]
+    public async Task An_app_that_registers_logging_hears_what_a_registered_module_threw()
+    {
+        var host = new HostLog();
+        var services = new ServiceCollection();
+        services.AddSingleton<ILogger<MessageDispatcher>>(host);
+        services.AddSingleton<IIpcModule>(new FailingFacade());
+        services.UseMessageDispatcher();
+        using var provider = services.BuildServiceProvider();
+
+        await provider.GetRequiredService<IMessageDispatcher>().DispatchAsync(new IpcRequest { Module = "FAILING", Type = "ANY" });
+
+        Assert.Contains("secret detail", host.Text);
     }
 }

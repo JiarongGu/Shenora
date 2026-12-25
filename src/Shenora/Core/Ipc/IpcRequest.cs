@@ -14,7 +14,8 @@ public sealed class IpcRequest
 {
     /// <summary>
     /// Correlation id, echoed back as <see cref="IpcResponse.Id"/>. Client-generated (uuid);
-    /// defaults to a fresh guid for programmatic senders.
+    /// defaults to a fresh guid for programmatic senders. It must not repeat after a page reload: the handlers of
+    /// the page before are still running and answer with theirs.
     /// </summary>
     [JsonPropertyName("id")]
     public string Id { get; init; } = Guid.NewGuid().ToString();

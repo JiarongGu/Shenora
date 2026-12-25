@@ -9,7 +9,7 @@ namespace Shenora.Core.Ipc;
 /// Owns NO TIMER and NO TRANSPORT. Which thread may touch a base's client is a base-specific fact — on
 /// WinForms the flush must run on the UI thread, a headless base can use a
 /// <see cref="System.Threading.PeriodicTimer"/> — so the base drives the tick, calls
-/// <see cref="TryDrainBatch"/>, and decides which of its own events call
+/// <see cref="Flush"/>, and decides which of its own events call
 /// <see cref="Open"/>/<see cref="Close"/>.
 /// </para>
 /// </summary>
@@ -23,6 +23,9 @@ public sealed class NotificationPump : IDisposable
     private long _overflowed;
     private long _unserializable;
     private long _delivered;
+    private long _unsent;
+    /// <summary>Lost since the last batch that went out: what the next one tells the client.</summary>
+    private long _untoldLoss;
     private readonly ConcurrentDictionary<string, byte> _saidOnce = new();
     private IDisposable? _busSubscription;
     private volatile bool _open;
@@ -103,6 +106,7 @@ public sealed class NotificationPump : IDisposable
         {
             Interlocked.Decrement(ref _pendingCount);
             Interlocked.Increment(ref _overflowed);
+            Interlocked.Increment(ref _untoldLoss);
             SayOnce($"was dropped — the queue is at its {_options.MaxQueued} cap and the client gate is "
                     + (_open ? "open" : "still CLOSED, so nothing has ever been delivered"), evicted);
         }
@@ -126,7 +130,8 @@ public sealed class NotificationPump : IDisposable
         Interlocked.Read(ref _filtered),
         Interlocked.Read(ref _overflowed),
         Interlocked.Read(ref _unserializable),
-        Interlocked.Read(ref _delivered));
+        Interlocked.Read(ref _delivered))
+    { Unsent = Interlocked.Read(ref _unsent) };
 
     /// <summary>
     /// Say a DROP once per reason and per module/type, then leave it to <see cref="Report"/>'s counters.
@@ -163,21 +168,60 @@ public sealed class NotificationPump : IDisposable
     public void Close() => _open = false;
 
     /// <summary>
+    /// What the base's tick calls: drain the queue and hand the batch to <paramref name="send"/>. A batch that was not
+    /// sent is LOST, not queued again, and the next one tells the client how many went
+    /// (<see cref="IpcNotificationBatch.Dropped"/>). True when a batch went out. Never throws, whatever
+    /// <paramref name="send"/> does, so a UI-thread timer needs no try/catch of its own.
+    /// </summary>
+    /// <param name="send">Give the client one message; false, or a throw, when it could not be given.</param>
+    public bool Flush(Func<string, bool> send)
+    {
+        ArgumentNullException.ThrowIfNull(send);
+        var count = Drain(out var json, out var told);
+        if (count == 0) return false;
+        try
+        {
+            if (send(json!))
+            {
+                Interlocked.Add(ref _delivered, count);
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log(() => "[Shenora.Core.Ipc] Sending a notification batch failed", ex);
+        }
+        Interlocked.Add(ref _unsent, count);
+        Interlocked.Add(ref _untoldLoss, count + told);   // what this batch was to say was not said either
+        return false;
+    }
+
+    /// <summary>
     /// Drain the queue into a batch envelope; false when the gate is closed, nothing is pending,
-    /// or every pending notification failed to serialize. Called by the base's own tick — never
-    /// throws, so a base driving this from a UI-thread timer needs no try/catch of its own.
+    /// or every pending notification failed to serialize. Never throws. It counts the batch as delivered, so a base
+    /// whose send can fail calls <see cref="Flush"/> instead.
     /// </summary>
     public bool TryDrainBatch(out string? json)
     {
+        var count = Drain(out json, out _);
+        Interlocked.Add(ref _delivered, count);
+        return count > 0;
+    }
+
+    /// <summary>Build the next batch: how many notifications it carries (0 for no batch) and the loss it tells.</summary>
+    private int Drain(out string? json, out long told)
+    {
         json = null;
+        told = 0;
 
         // Hold delivery (queue intact) until the gate is open — a batch drained before the client's
         // listeners exist is silently lost, which is worse than arriving late.
-        if (!_open) return false;
-        if (_pending.IsEmpty) return false;
+        if (!_open) return 0;
+        if (_pending.IsEmpty) return 0;
 
         // Catch-all: called from the base's own tick, so anything escaping here is an unhandled
         // UI-thread exception, repeating every interval.
+        var lost = 0L;
         try
         {
             var batch = new List<IpcNotification>();
@@ -186,9 +230,12 @@ public sealed class NotificationPump : IDisposable
                 Interlocked.Decrement(ref _pendingCount);
                 batch.Add(notification);
             }
-            if (batch.Count == 0) return false;
+            if (batch.Count == 0) return 0;
 
             batch = Coalesce(batch);
+
+            // Taken AFTER the drain, so an overflow racing it is told by this batch or the next, never by neither.
+            lost = Interlocked.Exchange(ref _untoldLoss, 0);
 
             // 🔴 Payloads are APP-supplied, so serialization can throw on a cyclic graph, a delegate
             // member or a throwing getter — and the queue is already drained, so only the OFFENDER may
@@ -196,9 +243,9 @@ public sealed class NotificationPump : IDisposable
             // so the ordinary case pays one serialization rather than 2N.
             try
             {
-                json = IpcJson.Serialize(new IpcNotificationBatch { Payload = batch });
-                Interlocked.Add(ref _delivered, batch.Count);
-                return true;
+                json = IpcJson.Serialize(new IpcNotificationBatch { Payload = batch, Dropped = Told(lost) });
+                told = lost;
+                return batch.Count;
             }
             catch (Exception)
             {
@@ -216,24 +263,33 @@ public sealed class NotificationPump : IDisposable
                 catch (Exception ex)
                 {
                     Interlocked.Increment(ref _unserializable);
+                    lost++;
                     // ⚠ Module/type only — the payload may carry app data and must not be logged.
                     Log(() => "[Shenora.Core.Ipc] Dropped unserializable notification " +
                               $"{notification.Module}/{notification.Type}: {ex.GetType().Name}");
                 }
             }
-            if (serializable.Count == 0) return false;
+            if (serializable.Count == 0)
+            {
+                Interlocked.Add(ref _untoldLoss, lost);   // nothing goes out to say so; the next batch does
+                return 0;
+            }
 
-            json = IpcJson.Serialize(new IpcNotificationBatch { Payload = serializable });
-            Interlocked.Add(ref _delivered, serializable.Count);
-            return true;
+            json = IpcJson.Serialize(new IpcNotificationBatch { Payload = serializable, Dropped = Told(lost) });
+            told = lost;
+            return serializable.Count;
         }
         catch (Exception ex)
         {
+            Interlocked.Add(ref _untoldLoss, lost);
             // Through the guarded Log: this catch-all is the tick's last line of defence.
             Log(() => "[Shenora.Core.Ipc] Notification batch drain failed", ex);
-            return false;
+            return 0;
         }
     }
+
+    /// <summary>Absent rather than 0 on the wire when nothing was lost.</summary>
+    private static long? Told(long lost) => lost > 0 ? lost : null;
 
     /// <summary>
     /// Drop every notification a later one in the SAME batch supersedes — last-write-wins, keyed by
@@ -312,4 +368,8 @@ public readonly record struct NotificationPumpReport(
     long Filtered,
     long Overflowed,
     long Unserializable,
-    long Delivered);
+    long Delivered)
+{
+    /// <summary>Drained into a batch the client could not be given (<see cref="NotificationPump.Flush"/>).</summary>
+    public long Unsent { get; init; }
+}

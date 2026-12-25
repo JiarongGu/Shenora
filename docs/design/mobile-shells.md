@@ -59,6 +59,21 @@ and looks for the stamp. API 36 emulator, one run per arm, 2026-09-29:
 
 ⚠ Only the window's page swapping was measured, not a `NavigationPage` push and pop.
 
+## Measured platform facts — THE PAGE'S MESSAGES ON ANDROID (2026-12-24, API 36 AVD, WebView 133, MAUI 10.0.20)
+
+**MAUI raises `RawMessageReceived` off the UI thread on Android.** The sample logs it for each page's first message
+(`IPC-THREAD: … on the UI thread: False`), for the first page and for the one a recreation made. MAUI's source agrees: its
+`[JavascriptInterface]` method raises the control's event itself, with no dispatch between. iOS raises it from
+`DidReceiveScriptMessage`; that is read in the source, not run.
+
+**What that cost while the bridge handled a message right there** (`MobileIpcBridgeTests` against the bridge as it was, on
+MAUI's real control over a stand-in view): the handler's first segment ran on the web view's thread, the rest on a pool
+thread, and the page's script stood still for as long as the handler did.
+
+**A font-scale change with a request running:** within 6 s the new page had found the old page's request, at step 6 of 10, and
+stopped it at 7. The outgoing page unloads after the new one is attached, so one last push of the old page's can reach the new
+one: the sample's old heartbeat was heard once in one run of two, before the new one's first.
+
 ## Deploying to a REAL iPhone — four traps, each found by running it rather than writing it
 
 Harvested 2026-08-07 from the closed task record before it was deleted. Under **D56** this is product

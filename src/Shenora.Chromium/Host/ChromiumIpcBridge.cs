@@ -46,7 +46,7 @@ internal sealed class ChromiumIpcBridge : IDisposable
 {
     private readonly ChromiumIpcBridgeOptions _options;
     private readonly IUiDispatcher _ui;
-    private readonly Action<string> _push;
+    private readonly Func<string, bool> _push;
     private readonly Func<TimeSpan, Action, bool> _schedule;
     private readonly NotificationPump _pump;
     private readonly IpcHostBridge _host;
@@ -54,9 +54,10 @@ internal sealed class ChromiumIpcBridge : IDisposable
 
     /// <param name="options">The dispatcher, the bus and the handshake's shell description.</param>
     /// <param name="ui">The bridge's thread, where every message is dispatched.</param>
-    /// <param name="push">Deliver one serialized message to the page's main frame. Called on the bridge's thread.</param>
+    /// <param name="push">Give one serialized message to the page's main frame; false when there is none. Called on the
+    /// bridge's thread.</param>
     /// <param name="schedule">Run the action on the bridge's thread after the delay; false once that thread is gone.</param>
-    public ChromiumIpcBridge(ChromiumIpcBridgeOptions options, IUiDispatcher ui, Action<string> push, Func<TimeSpan, Action, bool> schedule)
+    public ChromiumIpcBridge(ChromiumIpcBridgeOptions options, IUiDispatcher ui, Func<string, bool> push, Func<TimeSpan, Action, bool> schedule)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _ui = ui;
@@ -147,19 +148,21 @@ internal sealed class ChromiumIpcBridge : IDisposable
     // Everything queued, in order: an immediate flush takes whatever the tick would have sent before it.
     private void Flush()
     {
-        if (_disposed) return;
+        if (!_disposed) _pump.Flush(Push);
+    }
+
+    private bool Push(string json)
+    {
         try
         {
-            if (_pump.TryDrainBatch(out var batch) && batch is not null) Push(batch);
+            return _push(json);
         }
         catch (Exception ex)
         {
-            AppCallback.Log(_options.Log, () => "[Shenora.Chromium] Notification flush failed", LogLevel.Warning, ex);
+            AppCallback.Log(_options.Log, () => "[Shenora.Chromium] Pushing to the page failed", LogLevel.Warning, ex);
+            return false;
         }
     }
-
-    private void Push(string json) =>
-        AppCallback.Run(() => _push(json), ex => AppCallback.Log(_options.Log, () => "[Shenora.Chromium] Pushing to the page failed", LogLevel.Warning, ex));
 
     /// <summary>The page's browser has closed. Any thread: nothing is dispatched or pushed from here on, and the
     /// teardown runs on the bridge's thread.</summary>

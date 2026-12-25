@@ -81,6 +81,8 @@ public sealed class MessageDispatcher : IMessageDispatcher, IModuleRegistry
     public async Task<IpcResponse> DispatchAsync(IpcRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        // For this request alone: what an async method sets ends with it, so the caller's stays what it was.
+        DispatchLogger.Current = _logger;
 
         IIpcRequestScope? scope = null;
         try

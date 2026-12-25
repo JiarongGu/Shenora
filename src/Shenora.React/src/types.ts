@@ -19,8 +19,8 @@ export const HANDSHAKE_TYPE = 'READY';
 
 /**
  * Error codes with framework-reserved meaning (`errors.{code}` is the family i18n-key
- * convention). `timeout` and `noTransport` are CLIENT-side failures — they never come from the
- * host but reject through the same structured shape so error handling stays uniform.
+ * convention). The last three are CLIENT-side failures: they never come from the host, but reject
+ * through the same structured shape so error handling stays uniform.
  */
 export const IpcErrorCodes = {
   unknownError: 'UNKNOWN_ERROR',
@@ -54,10 +54,15 @@ export const IpcErrorCodes = {
    * one bundle can decide BEFORE it asks — `useFileDialogs().canPickFolder` is the intended path.
    */
   capabilityNotSupported: 'CAPABILITY_NOT_SUPPORTED',
-  /** Client-only: the request timed out waiting for a response. */
+  /** Client-only: no answer arrived in time. The host is NOT told, so the handler may still be running. */
   timeout: 'TIMEOUT',
-  /** Client-only: no transport is available and no fallback was configured. */
+  /** Client-only: the request was never sent. There is no host here, or the shell refused it, so nothing ran. */
   noTransport: 'NO_TRANSPORT',
+  /**
+   * Client-only: the request WAS sent, and the channel closed before its answer. Whether it ran is unknown, so read
+   * the host's state before sending it again.
+   */
+  disconnected: 'DISCONNECTED',
 } as const;
 
 /**
@@ -67,6 +72,7 @@ export const IpcErrorCodes = {
 export const ClientOnlyIpcErrorCodes: readonly string[] = [
   IpcErrorCodes.timeout,
   IpcErrorCodes.noTransport,
+  IpcErrorCodes.disconnected,
 ];
 
 /** The request envelope a client sends to the host. */
@@ -204,6 +210,11 @@ export interface IpcNotificationBatch {
   id: string;
   payload: IpcNotification[];
   timestamp: string;
+  /**
+   * How many notifications the host LOST since its last batch (its queue overflowed, or a payload could not be
+   * written). Absent when none were. State folded from events alone is wrong from here on: reload it.
+   */
+  dropped?: number;
 }
 
 /**
@@ -215,4 +226,91 @@ export interface EventMessage<TPayload = unknown> {
   type: string;
   payload?: TPayload;
   scope?: string;
+}
+
+/**
+ * Mirrors `Shenora.Core.Ipc.IpcRequestState` (design §4.2), pinned against the host by
+ * `WireMirrorTests.Every_request_state_exists_on_both_sides`.
+ */
+export const IpcRequestStates = {
+  Running: 'running',
+  Completed: 'completed',
+  Failed: 'failed',
+  Cancelled: 'cancelled',
+} as const;
+
+/** One of {@link IpcRequestStates}. */
+export type IpcRequestState = (typeof IpcRequestStates)[keyof typeof IpcRequestStates];
+
+/**
+ * Mirrors `Shenora.Core.Ipc.IpcRequestEvents`, pinned against the host by
+ * `WireMirrorTests.Request_event_names_match_the_host`.
+ */
+export const IpcRequestEventTypes = {
+  Updated: 'REQUEST_UPDATED',
+
+  /**
+   * One or more request ids left the host with no corresponding `Updated` snapshot — history eviction
+   * and `CLEAR_FINISHED`. Payload is `{ requestIds: string[] }`; `createRequestsStore` folds it
+   * by deleting those ids.
+   */
+  Removed: 'REQUEST_REMOVED',
+} as const;
+
+/**
+ * Mirrors the route names `Shenora.Modules.Requests.IpcRequestsModule` switches on, pinned by
+ * `WireMirrorTests.Request_route_names_match_the_hosts_module`.
+ */
+export const IpcRequestRoutes = {
+  List: 'LIST',
+  Cancel: 'CANCEL',
+  ClearFinished: 'CLEAR_FINISHED',
+} as const;
+
+/**
+ * Default `Shenora.Core.Ipc.IpcRequestTrackerOptions.ModuleName` — pinned by
+ * `WireMirrorTests.The_default_requests_module_name_matches_the_host`.
+ */
+export const IpcRequestsModuleName = 'SHENORA.REQUESTS';
+
+/**
+ * Mirrors `Shenora.Core.Ipc.IpcLabel` — human-facing text the HOST never renders itself: an
+ * untranslated fallback plus an app i18n key and interpolation parameters.
+ */
+export interface IpcLabel {
+  text?: string;
+  key?: string;
+  parameters?: Record<string, string>;
+}
+
+/**
+ * Mirrors `Shenora.Core.Ipc.IpcProgress` — how far a tracked operation has gotten, in the APP's own
+ * unit rather than a kit-assumed percent. `unit` is app-defined (`'bytes'`, `'files'`, `'percent'`)
+ * and the kit never interprets it.
+ *
+ * ⚠ `total` undefined means there is NO known total — an absolute count with nothing to divide by,
+ * never zero. Render a ratio only when it is set; the README has the example.
+ */
+export interface IpcProgress {
+  value: number;
+  total?: number;
+  unit?: string;
+}
+
+/**
+ * Mirrors `Shenora.Core.Ipc.IpcRequestStatus` — a full snapshot of one tracked operation. Every lifecycle
+ * transition (start, progress, terminal) publishes one of these under `REQUEST_UPDATED`, so the
+ * client folds by `id`: last write wins, with no cross-type ordering hazard.
+ */
+export interface IpcRequestStatus {
+  id: string;
+  module: string;
+  type: string;
+  scope?: string;
+  state: IpcRequestState;
+  progress?: IpcProgress;
+  detail?: IpcLabel;
+  error?: IpcError;
+  startedAt: string;
+  finishedAt?: string;
 }

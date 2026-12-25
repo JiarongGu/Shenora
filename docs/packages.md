@@ -147,19 +147,21 @@ services.UseMessageDispatcher();          // error handler → logging → your 
 
 **Raw exception text never crosses the wire.** A `ShenoraException` carries the app's own code,
 parameters and message; anything else becomes `UNKNOWN_ERROR` plus the exception's type name, with
-the detail in the host log. The one sharp edge: a `ShenoraException`'s message crosses **verbatim**
+the detail in the host log: the logging your app registers (`builder.Services.AddLogging(…)`), and
+nothing hears it in an app that registers none. The one sharp edge: a `ShenoraException`'s message crosses **verbatim**
 — so never build one from `ex.Message`, which would turn the sanctioned channel into a bypass.
 
 **`IModuleContext` is the route's world: who it is, how it emits, how it starts long work.**
 `context.Publish(type, payload?, scope?)` emits on the host bus under the facade's own module — the
-default gesture for progress and state, not a wiring exercise, and it can never drift from
-`ModuleName` the way a hand-typed literal at every call site can. For work too long to answer inline,
+default gesture for progress and state, and it can never drift from
+`ModuleName` the way a hand-typed literal at every call site can. A module that publishes hands the bus on,
+`class MyModule(IEventBus events) : ModuleBase(events: events)`, and the call throws without it. For work too long to answer inline,
 `context.Report(new IpcProgress(40, 100, "steps"))` reports progress on the CURRENT request — no
 options record, no second id, nothing to declare. Every request is tracked automatically and the host
 stays SILENT for the first 50 ms, so a request that finishes quickly emits nothing at all and only work
-that is actually taking a while reaches the page. Pair it with `@shenora/react`'s
-`useShenoraRequests()` for a host-backed progress store with no per-feature event wiring, and cancel
-with the id you already have.
+that is actually taking a while reaches the page. There, `@shenora/react`'s `useShenoraInvoke()` is one such request
+with its progress, a stop button and an honest ending, and `useShenoraRequests()` is a host-backed list of all of
+them; neither needs per-feature event wiring.
 
 ### `Shenora.Windows` — the shell, the page host, and extra browsers
 
@@ -197,7 +199,8 @@ bridge.Attach();
 ```
 
 Construct the bridge **before** `InitializeAsync` — event buffering starts at construction, so
-anything emitted during the slow WebView2 init survives. Serving something seekable or large (video,
+anything emitted during the slow WebView2 init survives. Without `EventBus` it answers requests and
+pushes no event. Serving something seekable or large (video,
 audio) needs a deferred scheme rather than a folder mapping: a folder mapping cannot honour `Range`.
 The handler receives request headers and returns a status, headers and a stream, so nothing is
 buffered whole.
@@ -283,10 +286,13 @@ const settings = await getBridge().invoke<Settings>('SETTINGS', 'GET');
 useShenoraEvent<Progress>('JOBS', 'PROGRESS', (p) => setProgress(p.percent));
 ```
 
-**Reserve `invoke` for calls that are quick and UI-thread-safe**, and `post` for everything else.
-The host's dispatch pipeline preserves the caller's synchronization context by design, so a route's
-synchronous segment runs on the UI thread: measured on the sample, the same 3 s of work stalls the
-window 2 027 ms when left in the route and 0 ms when handed off and streamed back as events.
+**A route's code before its first `await` runs on the UI thread**, for `invoke` and `post` alike: the host's
+dispatch pipeline preserves the caller's synchronization context by design. Measured on the sample, the same
+3 s of work stalls the window 2 027 ms when left in the route and 0 ms when handed off and streamed back as events.
+
+**What picks between the two is who waits for the end.** One caller: `invoke`, or `useShenoraInvoke` in a component
+when it is slow. Many components, or one mounted later: `post`, with events or a store. The
+[client's README](https://github.com/JiarongGu/Shenora/blob/main/src/Shenora.React/README.md) has both, and what each error code says about the work.
 
 ---
 

@@ -68,8 +68,8 @@ public sealed class IpcHostBridge : IDisposable
     private bool _disposed;
 
     /// <summary>
-    /// The lifetime handed to every dispatch, cancelled in <see cref="Dispose"/>. The CALLER's
-    /// lifetime, not per-request client cancellation (D23).
+    /// The lifetime handed to every dispatch, cancelled in <see cref="Dispose"/>: the CALLER's. One request's own
+    /// cancel is the dispatcher's to add (<see cref="IMessageDispatcher.DispatchAsync"/>).
     /// </summary>
     private readonly CancellationTokenSource _lifetime = new();
 

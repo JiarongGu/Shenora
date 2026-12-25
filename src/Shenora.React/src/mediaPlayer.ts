@@ -184,10 +184,14 @@ export function useMediaPlayer(
       pendingSeek = null;
     };
 
+    // Which load a play() was for. It answers seconds later, when the element may hold another track.
+    let loads = 0;
+
     // ── host → element ────────────────────────────────────────────────────────────────────────────
     const subscriptions = [
       eventBus.subscribe<{ uri: string; startAt: number }>(module, MediaPlayerCommands.load, (message) => {
         const { uri, startAt } = message.payload ?? { uri: '', startAt: 0 };
+        loads++;
         shown = undefined;   // load() pauses with no `pause` event: the previous track's state is not this one's
         forgetHold();
         element.src = uri;
@@ -209,8 +213,12 @@ export function useMediaPlayer(
         // DOMException, which is not an Error subclass everywhere (jsdom's is not). `NotAllowedError`
         // is what an autoplay block says, and the name an adopter branches on.
         holdPaused = false;
+        const mine = loads;
         void element.play().catch((cause: unknown) => {
           const name = (cause as { name?: unknown } | null)?.name;
+          // Interrupted, not refused: a load or a pause rejects a play still waiting for data with `AbortError`, and
+          // both came from the host, which would take the track it has just opened for failed.
+          if (name === 'AbortError' || mine !== loads) return;
           report('Failed', typeof name === 'string' && name ? name : 'PlayRejected');
         });
       }),
@@ -229,6 +237,7 @@ export function useMediaPlayer(
         element.playbackRate = message.payload?.rate ?? 1;
       }),
       eventBus.subscribe(module, MediaPlayerCommands.unload, () => {
+        loads++;
         forgetHold();
         element.pause();
         element.removeAttribute('src');

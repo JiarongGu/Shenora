@@ -137,13 +137,14 @@ export function useMediaTransport(options: UseMediaTransportOptions = {}): Media
   }, []);
 
   const send = useCallback(async (type: string, payload?: object): Promise<void> => {
-    commands.current += 1;
+    const mine = ++commands.current;
     try {
       const answer = await (bridge ?? getBridge())
         .invoke<Partial<MediaTransportStatus> | null>(module, type, payload ? { payload } : {});
       // The host answers a drive command with the status it produced — apply it rather than waiting for
-      // the next sample. ⚠ Only if this component is still mounted; a resolve after unmount is ordinary.
-      if (live.current && answer) setStatus(normalise(answer));
+      // the next sample. ⚠ Only if this component is still mounted; a resolve after unmount is ordinary. And only
+      // for the LATEST command: a slow `load` answering after the next one was sent describes the item before.
+      if (live.current && answer && commands.current === mine) setStatus(normalise(answer));
     } catch {
       /* A refused command is the host's answer, not a reason to throw at the page. */
     }

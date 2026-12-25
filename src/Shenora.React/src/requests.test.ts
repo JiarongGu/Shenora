@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { ShenoraBridge } from './bridge.js';
 import { ShenoraEventBus } from './eventBus.js';
-import { createRequestsStore, IpcRequestStates } from './requests.js';
+import { createRequestsStore } from './requests.js';
 import { FakeTransport } from './testing/fakeTransport.js';
+import { IpcRequestStates } from './types.js';
 
 /**
  * Fake bridge/bus wiring, following `store.test.ts`'s `fixture()` pattern — reuse the shipped

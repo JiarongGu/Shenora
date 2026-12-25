@@ -10,10 +10,9 @@ namespace Shenora.Mobile;
 /// wired together, the message handler, the flush, and the order the teardown runs in. The bridge hands it the
 /// three things only a <c>HybridWebView</c> can do — post to the UI thread, write a raw message, tick a timer.
 /// <para>
-/// Exists so a test can reach it. <c>src/Shenora.Mobile/</c> is source with no csproj, and a MAUI type cannot be
-/// referenced from the test project, so this file is compiled into <c>Shenora.Tests</c> as well as into the
-/// shells, like <c>AppForegroundTracker</c>: it must stay free of any MAUI type. What stays in the bridge, and is
-/// proven only on a device, is the wiring to the control itself — the event hook, the dispatcher timer, the handler release.
+/// Exists so a test can refuse a post, throw from a write or hold the UI thread, none of which a control will do on
+/// request: <c>MobileIpcCoreTests</c> drives it with plain delegates, so keep it free of any MAUI type. What stays in the
+/// bridge is the wiring to the control, which <c>MobileIpcBridgeTests</c> runs on MAUI's own over a stand-in native view.
 /// </para>
 /// </summary>
 internal sealed class MobileIpcCore : IDisposable
@@ -23,17 +22,17 @@ internal sealed class MobileIpcCore : IDisposable
     private readonly NotificationPump _pump;
     private readonly IpcHostBridge _host;
     private readonly IUiDispatcher _ui;
-    private readonly Action<string> _sendRaw;
+    private readonly Func<string, bool> _sendRaw;
     private readonly Func<TimeSpan, Action, Action> _startTimer;
     private Action? _stopTimer;
     private bool _started;
     private bool _disposed;
 
     /// <param name="options">Validated now, so a bad value names itself at the call site rather than inside a timer.</param>
-    /// <param name="ui">Where a message is written to the page, which is UI-affine.</param>
-    /// <param name="sendRaw">Write one message to the page. Called on the UI thread.</param>
+    /// <param name="ui">Where a message is handled, and where one is written to the page: both are UI-affine.</param>
+    /// <param name="sendRaw">Write one message to the page, false when there is no view to write to. Called on the UI thread.</param>
     /// <param name="startTimer">Run the action on the UI thread at the interval until the returned action is called.</param>
-    public MobileIpcCore(MobileIpcBridgeOptions options, IUiDispatcher ui, Action<string> sendRaw,
+    public MobileIpcCore(MobileIpcBridgeOptions options, IUiDispatcher ui, Func<string, bool> sendRaw,
                          Func<TimeSpan, Action, Action> startTimer)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -87,15 +86,44 @@ internal sealed class MobileIpcCore : IDisposable
         if (_started) throw new InvalidOperationException("Attach() can only be called once.");
         _started = true;
 
-        _stopTimer = _startTimer(_options.NotificationInterval, Flush);
+        _stopTimer = _startTimer(_options.NotificationInterval, () => _pump.Flush(Send));
     }
 
     public void SendNotification(string module, string type, object? payload, string? scope) =>
         _pump.Enqueue(new IpcNotification { Module = module, Type = type, Payload = payload, Scope = scope });
 
     /// <summary>
-    /// Handle a message from the page. Never throws, because its caller is an event handler: anything escaping
-    /// re-throws on the UI thread's synchronization context with no caller to observe it.
+    /// Take a message from the page, on whatever thread the platform raised it. Never throws.
+    /// <para>
+    /// 🔴 <b>Android raises it OFF the UI thread:</b> MAUI's <c>[JavascriptInterface]</c> method raises the event itself, on
+    /// the web view's JavaBridge thread, and the page's script stands still until it returns. Handled right there, a
+    /// handler's first segment ran off the UI thread and froze the page, and the rest of it ran on the thread pool,
+    /// where every other shell keeps a handler on the UI thread (<c>docs/design/ipc.md</c>). iOS is on the main thread
+    /// already, and there this runs inline.
+    /// </para>
+    /// </summary>
+    public void Receive(string? message)
+    {
+        // Not refused after Dispose: what the page sent before its window went was asked for, and only its answer is dropped.
+        if (!_ui.Post(() => HandleMessageAsync(message)))
+            Log(() => "[Shenora.Mobile] A message from the page was dropped: the UI thread took no more work");
+    }
+
+    /// <summary>
+    /// The page that handshook is gone, and so are its listeners: buffer until the next one says it is ready.
+    /// ⚠ Only for a document that is certainly gone. A page that survives has spent its one handshake, and would never
+    /// hear another event (<see cref="NotificationPump.Close"/>).
+    /// </summary>
+    public void ResetClientReady(string reason)
+    {
+        if (!_pump.IsOpen) return;
+        _pump.Close();
+        Log(() => $"[Shenora.Mobile] Buffering notifications until the client is ready again — {reason}");
+    }
+
+    /// <summary>
+    /// Handle a message from the page, on the UI thread. Never throws, because its caller is an event handler: anything
+    /// escaping re-throws on the UI thread's synchronization context with no caller to observe it.
     /// </summary>
     public async Task HandleMessageAsync(string? message)
     {
@@ -114,29 +142,30 @@ internal sealed class MobileIpcCore : IDisposable
         }
     }
 
-    private void Flush()
+    /// <summary>False when the page was not given it. A write still queued behind the UI thread counts as given.</summary>
+    private bool Send(string json)
     {
-        // The tick has no caller, so anything escaping becomes an unhandled UI-thread exception repeating
-        // every interval.
-        try
+        // Through the ONE marshalling owner. A refused post means there is nowhere to post, and dropping is
+        // correct — the client's own timeout and re-handshake cover it. Work outlives this bridge by design (its
+        // dispatches are not cancelled), so an answer can arrive after Dispose, or be posted just before it: the page
+        // that asked is gone, and its view is no longer this bridge's to write to.
+        if (_disposed) return false;
+        var failed = false;
+        return _ui.Post(() =>
         {
-            if (_pump.TryDrainBatch(out var batchJson) && batchJson is not null) Send(batchJson);
-        }
-        catch (Exception ex)
-        {
-            Log(() => "[Shenora.Mobile] Notification flush failed", ex);
-        }
-    }
-
-    private void Send(string json)
-    {
-        // Through the ONE marshalling owner. A false return means there is nowhere to post, and dropping is
-        // correct — the client's own timeout and re-handshake cover it.
-        _ui.Post(() =>
-        {
-            try { _sendRaw(json); }
-            catch (Exception ex) { Log(() => "[Shenora.Mobile] SendRawMessage failed", ex); }
-        });
+            if (_disposed) return;
+            try
+            {
+                if (_sendRaw(json)) return;
+                failed = true;
+                Log(() => "[Shenora.Mobile] A message for the page was dropped: its web view is gone");
+            }
+            catch (Exception ex)
+            {
+                failed = true;
+                Log(() => "[Shenora.Mobile] SendRawMessage failed", ex);
+            }
+        }) && !failed;
     }
 
     private void Log(Func<string> message, Exception? failure = null) => AppCallback.Log(_log, message, exception: failure);

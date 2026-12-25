@@ -185,7 +185,7 @@ public sealed class WebViewIpcBridge : IDisposable
 
         // A WinForms timer ticks on the UI thread, the only one allowed to touch CoreWebView2.
         _flushTimer = new System.Windows.Forms.Timer { Interval = (int)_options.NotificationInterval.TotalMilliseconds };
-        _flushTimer.Tick += (_, _) => Flush();
+        _flushTimer.Tick += (_, _) => _pump.Flush(PostJson);
         _flushTimer.Start();
 
         Log(() => "[Shenora.Windows] IPC bridge attached");
@@ -268,21 +268,6 @@ public sealed class WebViewIpcBridge : IDisposable
         using (PageSender.Enter(_webView)) return _host.HandleIncomingAsync(json);
     }
 
-    private void Flush()
-    {
-        // A catch-all over a call that already guards per notification: this runs on a WinForms timer,
-        // so anything escaping is an unhandled UI-thread exception repeating every interval.
-        try
-        {
-            if (_pump.TryDrainBatch(out var batchJson) && batchJson is not null)
-                PostJson(batchJson);
-        }
-        catch (Exception ex)
-        {
-            Log(() => "[Shenora.Windows] Notification flush failed", ex);
-        }
-    }
-
     /// <summary>
     /// Drain the queue into a batch envelope; null when empty or the client isn't ready yet. Internal
     /// seam for tests.
@@ -292,18 +277,26 @@ public sealed class WebViewIpcBridge : IDisposable
     /// <summary>Buffered notification count. Internal seam for tests.</summary>
     internal int PendingNotificationCount => _pump.PendingCount;
 
-    private void PostJson(string json)
+    /// <summary>
+    /// False when the page was not given it: no handle yet, already torn down, or a browser process that is gone, whose
+    /// post throws. An answer dropped here is the client's own timeout to notice.
+    /// </summary>
+    private bool PostJson(string json)
     {
-        try
+        var failed = false;
+        return _ui.Post(() =>
         {
-            // No handle yet, or already torn down → Post returns false and we DROP; the client's
-            // timeout handles the rest.
-            _ui.Post(() => _webView.CoreWebView2?.PostWebMessageAsString(json));
-        }
-        catch
-        {
-            // window tearing down mid-post
-        }
+            try
+            {
+                if (_webView.CoreWebView2 is { } core) core.PostWebMessageAsString(json);
+                else failed = true;
+            }
+            catch (Exception ex)
+            {
+                failed = true;
+                Log(() => "[Shenora.Windows] Posting to the page failed", ex);
+            }
+        }) && !failed;
     }
 
     /// <summary>

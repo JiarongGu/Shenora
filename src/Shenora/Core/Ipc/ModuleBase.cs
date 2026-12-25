@@ -12,12 +12,13 @@ namespace Shenora.Core.Ipc;
 /// </summary>
 public abstract class ModuleBase : IIpcModule
 {
-    private readonly ILogger _logger;
+    private readonly ILogger? _logger;
     private readonly IEventBus? _events;
 
     /// <summary>
     /// Both are optional so composition works without <c>AddLogging</c> and a facade that never
-    /// publishes still works; publishing WITHOUT a bus fails loudly at the call site. Neither is exposed
+    /// publishes still works; publishing WITHOUT a bus fails loudly at the call site, and a module with no
+    /// logger writes to its dispatcher's (<c>NullLogger.Instance</c> silences it). Neither is exposed
     /// as protected surface — a route's sanctioned accessor is the <c>context</c> parameter of
     /// <see cref="RouteMessageAsync"/>.
     /// <para>
@@ -28,7 +29,7 @@ public abstract class ModuleBase : IIpcModule
     /// </summary>
     protected ModuleBase(ILogger? logger = null, IEventBus? events = null)
     {
-        _logger = logger ?? NullLogger.Instance;
+        _logger = logger;
         _events = events;
     }
 
@@ -40,9 +41,12 @@ public abstract class ModuleBase : IIpcModule
                                                       CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        // The page is told a code and a type name, so what a route threw must be SOMEWHERE on the host: a module that was
+        // given no logger writes to its dispatcher's.
+        var logger = _logger ?? DispatchLogger.Current ?? NullLogger.Instance;
         try
         {
-            AppCallback.Log(_logger, () => $"{ModuleName} handling {request.Type}", LogLevel.Debug);
+            AppCallback.Log(logger, () => $"{ModuleName} handling {request.Type}", LogLevel.Debug);
 
             // The request's tracking scope, if it was dispatched (D66) — picked up here so
             // IModuleContext.Report needs no id and no wiring. The DISPATCHER owns its lifetime.
@@ -50,7 +54,7 @@ public abstract class ModuleBase : IIpcModule
             // unmatched ambient must resolve to "not tracked" rather than to somebody else's request.
             // Captured ONCE rather than read per Report(), so work this route hands off to the background
             // keeps reporting against the request that started it.
-            var context = new ModuleContext(ModuleName, request.Id, _logger, _events,
+            var context = new ModuleContext(ModuleName, request.Id, logger, _events,
                                             IpcRequestScopeAccessor.For(request.Id));
 
             // No ConfigureAwait(false): the dispatch path preserves the synchronization context, because
@@ -60,7 +64,7 @@ public abstract class ModuleBase : IIpcModule
         }
         catch (Exception ex)
         {
-            return IpcErrorMapping.ToErrorResponse(request, ex, _logger, $"{ModuleName} handling");
+            return IpcErrorMapping.ToErrorResponse(request, ex, logger, $"{ModuleName} handling");
         }
     }
 
@@ -90,14 +94,14 @@ public abstract class ModuleBase : IIpcModule
     /// failure.
     /// <para>
     /// <paramref name="context"/> is how a route EMITS (<see cref="IModuleContext.Publish"/>) and
-    /// reports progress. <paramref name="cancellationToken"/> is the CALLER's lifetime, not a
-    /// per-request cancel — see <see cref="IMessageDispatcher.DispatchAsync"/>; an
-    /// <see cref="OperationCanceledException"/> out of here becomes
-    /// <see cref="IpcErrorCodes.OperationCancelled"/> rather than a fault.
+    /// reports progress. <paramref name="cancellationToken"/> fires when this request is cancelled or its caller goes
+    /// away; an <see cref="OperationCanceledException"/> out of here becomes
+    /// <see cref="IpcErrorCodes.OperationCancelled"/> rather than a fault. A route that does not pass it on cannot be
+    /// stopped: it finishes, and answers with its result.
     /// </para>
     /// <para>
     /// ⚠ Work this route hands OFF to the background outlives the request, so give it its own token —
-    /// capturing this one kills a long operation the moment the page navigates.
+    /// this one ends it with the page.
     /// </para>
     /// </summary>
     protected abstract Task<object?> RouteMessageAsync(

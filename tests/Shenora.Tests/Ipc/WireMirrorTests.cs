@@ -228,7 +228,7 @@ public class WireMirrorTests
         var host = Enum.GetNames<IpcRequestState>()
             .Select(n => JsonNamingPolicy.CamelCase.ConvertName(n))
             .ToHashSet(StringComparer.Ordinal);
-        var client = ParseConstObject(ClientSource("requests.ts"), "IpcRequestStates").Values.ToHashSet(StringComparer.Ordinal);
+        var client = ParseConstObject(ClientSource("types.ts"), "IpcRequestStates").Values.ToHashSet(StringComparer.Ordinal);
 
         Assert.NotEmpty(host);      // parser self-check: a regex that matched nothing must not pass
         Assert.NotEmpty(client);
@@ -245,7 +245,7 @@ public class WireMirrorTests
     [Fact]
     public void Request_event_names_match_the_host()
     {
-        var client = ParseConstObject(ClientSource("requests.ts"), "IpcRequestEventTypes");
+        var client = ParseConstObject(ClientSource("types.ts"), "IpcRequestEventTypes");
 
         Assert.NotEmpty(client);   // parser self-check: a regex that matched nothing must not pass
         Assert.Equal(IpcRequestEvents.Updated, client["Updated"]);
@@ -259,7 +259,7 @@ public class WireMirrorTests
     [Fact]
     public void Request_route_names_match_the_hosts_module()
     {
-        var client = ParseConstObject(ClientSource("requests.ts"), "IpcRequestRoutes");
+        var client = ParseConstObject(ClientSource("types.ts"), "IpcRequestRoutes");
 
         Assert.NotEmpty(client);   // parser self-check
         Assert.Equal(IpcRequestsModule.ListType, client["List"]);
@@ -274,7 +274,7 @@ public class WireMirrorTests
     [Fact]
     public void The_default_requests_module_name_matches_the_host()
     {
-        var source = ClientSource("requests.ts");
+        var source = ClientSource("types.ts");
 
         Assert.Equal(new IpcRequestTrackerOptions().ModuleName, ParseExportedString(source, "IpcRequestsModuleName"));
     }
@@ -288,7 +288,7 @@ public class WireMirrorTests
     [Fact]
     public void IpcProgress_fields_match_the_host()
     {
-        AssertMirroredFields(typeof(IpcProgress), "requests.ts", "IpcProgress");
+        AssertMirroredFields(typeof(IpcProgress), "types.ts", "IpcProgress");
     }
 
     /// <summary>
@@ -310,7 +310,8 @@ public class WireMirrorTests
     [Fact]
     public void IpcRequestStatus_fields_match_the_host()
     {
-        AssertMirroredFields(typeof(IpcRequestStatus), "requests.ts", "IpcRequestStatus");
+        AssertMirroredFields(typeof(IpcRequestStatus), "types.ts", "IpcRequestStatus");
+        AssertMirroredFields(typeof(IpcLabel), "types.ts", "IpcLabel");
     }
 
     /// <summary>
@@ -821,7 +822,7 @@ public class WireMirrorTests
     /// </summary>
     /// <param name="hostType">The host record. Inherited properties count — they are on the wire too.</param>
     /// <param name="sourceFile">
-    /// Which client module declares it. Explicit rather than defaulted to <c>requests.ts</c>: a default
+    /// Which client module declares it. Explicit rather than defaulted to <c>types.ts</c>: a default
     /// here is how a later shape gets pointed at the wrong file and mirrors nothing, which is the exact
     /// "tripwire checking nothing" this file exists to prevent.
     /// </param>

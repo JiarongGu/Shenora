@@ -1,4 +1,4 @@
-import { getBridge, type ShenoraBridge } from './bridge.js';
+import { getBridge, type InvokeOptions, type ShenoraBridge } from './bridge.js';
 
 /**
  * Base class for typed module services: each backend module gets one service subclass that binds the
@@ -50,7 +50,7 @@ export abstract class BaseModuleService<TRequests extends object = Record<string
   /** Send one typed request to this module and await the typed response data. */
   protected send<TResponse = unknown, TType extends keyof TRequests & string = keyof TRequests & string>(
     type: TType,
-    options: { payload?: TRequests[TType]; scope?: string; timeoutMs?: number } = {},
+    options: InvokeOptions<TRequests[TType], TResponse> = {},
   ): Promise<TResponse> {
     return this.bridge.invoke<TResponse>(this.module, type, options);
   }

@@ -57,21 +57,22 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- 🔴 THE ONE MOBILE-SHELL FILE THIS SUITE COMPILES, and it is deliberately the only one.
+    <!-- 🔴 THE MOBILE-SHELL FILES THIS SUITE COMPILES, each for its own reason.
          `src/Shenora.Mobile/` is SOURCE with no csproj (see its README), so nothing there can be
-         referenced — which is why the shells are gated from METADATA and their behaviour only from a
-         device. `AppForegroundTracker` is the exception that pays: it is pure arithmetic with no MAUI
-         type in it, and what it decides (a rotation is not a departure; two windows are not two apps)
+         referenced — which is why the shells are gated from METADATA and the rest of their behaviour only
+         from a device. `AppForegroundTracker` is pure arithmetic with no MAUI type in it, and what it decides (a rotation is not a departure; two windows are not two apps)
          is exactly what a device run forgets to try. LINKED rather than copied — a copy would drift
          from the shipped one silently, which is the trap the Live Activity mirror already paid for. -->
     <Compile Include="..\..\src\Shenora.Mobile\Hosting\AppForegroundTracker.cs"
              Link="Ipc\AppForegroundTracker.cs" />
-    <!-- And the part of MobileIpcBridge that is not the control: its options, validation, handshake, flush and teardown
-         order. The bridge keeps the HybridWebView wiring and is the only half a device proves. -->
-    <Compile Include="..\..\src\Shenora.Mobile\Ipc\MobileIpcCore.cs"
-             Link="Ipc\MobileIpcCore.cs" />
-    <Compile Include="..\..\src\Shenora.Mobile\Ipc\MobileIpcBridgeOptions.cs"
-             Link="Ipc\MobileIpcBridgeOptions.cs" />
+    <!-- And the mobile bridge, over MAUI's own HybridWebView: Microsoft.Maui.Controls.Core has a plain net10.0 build with
+         the real control in it and no platform under it. TestSupport\MauiStandIn.cs stands in for the UI thread and the
+         native view, which are what a device still proves. -->
+    <Compile Include="..\..\src\Shenora.Mobile\Ipc\*.cs" Link="Ipc\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\Shenora.Mobile\Threading\MobileUiDispatcher.cs"
+             Link="Ipc\MobileUiDispatcher.cs" />
+    <Compile Include="..\..\src\Shenora.Mobile\Hosting\MobileWindowLifecycle.cs"
+             Link="Ipc\MobileWindowLifecycle.cs" />
     <!-- The same exception, for the same reason: arithmetic over PCM bytes, with no Android type in it. -->
     <Compile Include="..\..\src\Shenora.Android\Services\PcmDownmix.cs"
              Link="Media\PcmDownmix.cs" />
@@ -82,6 +83,7 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Microsoft.Maui.Controls.Core" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Shenora.Core.Events;
 using Shenora.Core.Ipc;
 using Shenora.Modules.Requests;
@@ -78,8 +79,12 @@ public static class IpcRequestExtensions
         services.TryAddSingleton(options ?? new IpcRequestTrackerOptions());
 
         services.TryAddSingleton<IIpcRequestTracker>(sp =>
-            new IpcRequestTracker(sp.GetRequiredService<IEventBus>(),
-                                  sp.GetRequiredService<IpcRequestTrackerOptions>()));
+        {
+            var tracking = sp.GetRequiredService<IpcRequestTrackerOptions>();
+            // The app's logger, unless it named another: what a handler throws when its token fires is reported here.
+            tracking.Log ??= sp.GetService<ILoggerFactory>()?.CreateLogger<IpcRequestTracker>();
+            return new IpcRequestTracker(sp.GetRequiredService<IEventBus>(), tracking);
+        });
 
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IIpcModule, IpcRequestsModule>());
 

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getBridge, type ShenoraBridge } from './bridge.js';
+import { getBridge, type LateResponse, type ShenoraBridge } from './bridge.js';
+import { ShenoraError } from './errors.js';
 import { eventBus as defaultEventBus, type ShenoraEventBus } from './eventBus.js';
-import type { EventMessage, ShellInfo } from './types.js';
+import { IpcErrorCodes, IpcRequestStates, type EventMessage, type IpcLabel, type IpcProgress, type ShellInfo } from './types.js';
 
 /**
  * Host access for components: the (default) bridge and whether a host transport exists.
@@ -67,8 +68,12 @@ export function useShenoraEvent<TPayload = unknown>(
   );
 }
 
+/** What a hook's answer belongs to. An answer is shown only for the inputs it was asked with. */
+const keyOf = (...inputs: (string | undefined)[]): string => JSON.stringify(inputs);
+
 /** Result of {@link useShenoraQuery}. */
 export interface ShenoraQueryResult<TData> {
+  /** The answer for the CURRENT inputs; undefined until it arrives. A failed refetch keeps it. */
   data: TData | undefined;
   error: Error | undefined;
   /** True while a fetch is in flight. */
@@ -82,6 +87,12 @@ export interface ShenoraQueryResult<TData> {
  * no dedup, no background refresh; an app with data-layer needs brings its own query library and calls
  * `bridge.invoke` from it. The payload participates in the effect key BY VALUE (JSON), so an inline
  * object literal does not refetch every render.
+ *
+ * Changed inputs (module, type, scope, payload) start from nothing in the same render, so one record's data never shows
+ * under another's name. To keep the old list on screen while a new search loads, hold the last `data` yourself.
+ *
+ * A fetch nobody waits for any more (unmounted, disabled, refetched, or its inputs changed) is CANCELLED on the host,
+ * not only ignored here. So use it for reads; a command that must finish belongs in `invoke` or `post`.
  */
 export function useShenoraQuery<TData = unknown, TPayload = unknown>(
   module: string,
@@ -91,20 +102,21 @@ export function useShenoraQuery<TData = unknown, TPayload = unknown>(
     scope?: string;
     /** False = don't fetch (yet). Default true. */
     enabled?: boolean;
+    /** Overrides the bridge's default timeout; see `InvokeOptions.timeoutMs`. Read when a fetch starts. */
+    timeoutMs?: number;
     bridge?: ShenoraBridge;
   } = {},
 ): ShenoraQueryResult<TData> {
   const { payload, scope, enabled = true } = options;
   const bridge = options.bridge ?? getBridge();
-  const [state, setState] = useState<{ data: TData | undefined; error: Error | undefined; loading: boolean }>({
-    data: undefined,
-    error: undefined,
-    loading: enabled,
-  });
-  const [fetchToken, setFetchToken] = useState(0);
   const payloadKey = payload === undefined ? '' : JSON.stringify(payload);
+  const key = keyOf(module, type, scope, payloadKey);
+  const [state, setState] = useState<QueryState<TData>>({ ...notFetched, key, loading: enabled });
+  const [fetchToken, setFetchToken] = useState(0);
   const payloadRef = useRef(payload);
   payloadRef.current = payload;
+  const timeoutRef = useRef(options.timeoutMs);
+  timeoutRef.current = options.timeoutMs;
 
   useEffect(() => {
     if (!enabled) {
@@ -114,19 +126,152 @@ export function useShenoraQuery<TData = unknown, TPayload = unknown>(
       return;
     }
     let stale = false;
-    setState((previous) => ({ ...previous, loading: true }));
+    const abandon = new AbortController();
+    const held = (previous: QueryState<TData>): QueryState<TData> =>
+      (previous.key === key ? previous : { ...notFetched, key, loading: false });
+    setState((previous) => ({ ...held(previous), loading: true }));
     bridge
-      .invoke<TData, TPayload>(module, type, { payload: payloadRef.current, scope })
+      .invoke<TData, TPayload>(module, type, {
+        payload: payloadRef.current, scope, timeoutMs: timeoutRef.current, signal: abandon.signal,
+      })
       .then(
-        (data) => { if (!stale) setState({ data, error: undefined, loading: false }); },
-        // KEEP the previous data alongside the error, so a failed REFETCH does not blank a screen the
+        (data) => { if (!stale) setState({ key, data, error: undefined, loading: false }); },
+        // KEEP these inputs' data alongside the error, so a failed REFETCH does not blank a screen the
         // UI was showing correctly. The caller has both fields and decides which to render.
-        (error: Error) => { if (!stale) setState((previous) => ({ data: previous.data, error, loading: false })); },
+        (error: Error) => { if (!stale) setState((previous) => ({ ...held(previous), error, loading: false })); },
       );
-    return () => { stale = true; };
-  }, [module, type, scope, enabled, bridge, payloadKey, fetchToken]);
+    return () => {
+      stale = true; // first: the abort rejects the promise above, and that rejection is not this query's error
+      abandon.abort();
+    };
+  }, [module, type, scope, enabled, bridge, payloadKey, fetchToken, key]);
 
   const refetch = useCallback(() => setFetchToken((token) => token + 1), []);
 
-  return { ...state, refetch };
+  // Decided while rendering: the effect runs after this render has been shown.
+  const { data, error, loading } = state.key === key ? state : { ...notFetched, loading: enabled };
+  return { data, error, loading, refetch };
 }
+
+interface QueryState<TData> {
+  key: string;
+  data: TData | undefined;
+  error: Error | undefined;
+  loading: boolean;
+}
+
+const notFetched = { data: undefined, error: undefined };
+
+/**
+ * Where one {@link useShenoraInvoke} request is. `stopping` is a stop that was asked for and not confirmed: the handler
+ * may still finish, and then the request ends `completed`.
+ */
+export type ShenoraInvokeState = 'idle' | 'running' | 'stopping' | 'completed' | 'failed' | 'cancelled';
+
+/** Result of {@link useShenoraInvoke}. Everything but the two functions describes the latest `run` of the current route. */
+export interface ShenoraInvokeResult<TData, TPayload> {
+  state: ShenoraInvokeState;
+  /** The answer, once `completed`. */
+  data: TData | undefined;
+  /**
+   * Why it `failed`. Two codes are not the handler's own: `TIMEOUT` (nobody waits any more, and a later answer replaces
+   * it) and `DISCONNECTED` (the channel closed first, so whether the work ran is unknown).
+   */
+  error: Error | undefined;
+  /** The last progress the host reported, kept after the end so a UI can say how far it got. */
+  progress: IpcProgress | undefined;
+  detail: IpcLabel | undefined;
+  /** Send the request. Ignored while one is `running`, so a double click starts one; allowed while one is `stopping`. */
+  run: (payload: TPayload) => void;
+  /** Ask the host to stop it. Ignored when nothing is running. */
+  cancel: () => void;
+}
+
+type InvokeSnapshot<TData> = Omit<ShenoraInvokeResult<TData, never>, 'run' | 'cancel'>;
+
+const notRunning = { data: undefined, error: undefined, progress: undefined, detail: undefined };
+const idle = { state: 'idle' as const, ...notRunning };
+
+/**
+ * One slow request with a stop button: `invoke` + `{state, progress, data, error, run, cancel}`. A stop is reported as
+ * what HAPPENED, not as what was asked: `cancel` moves to `stopping`, and the host's answer decides between
+ * `cancelled`, `completed` (it finished first) and `failed`.
+ *
+ * ```tsx
+ * const scan = useShenoraInvoke<ScanResult, { path: string }>('LIBRARY', 'SCAN');
+ * return scan.state === 'running'
+ *   ? <button onClick={scan.cancel}>Stop</button>
+ *   : <button onClick={() => scan.run({ path })}>Scan</button>;
+ * ```
+ *
+ * No time limit unless `timeoutMs` sets one: the bridge's default would fail exactly the work this hook is for.
+ *
+ * ⚠ Unmounting does NOT stop the work, and the next mount starts at `idle`. For work that should end with the
+ * component, `useEffect(() => cancel, [cancel])`; to show work that outlives it, read `useShenoraRequests`.
+ *
+ * Another `module`, `type` or `scope` is another request: it starts at `idle` and can run at once, and the one before
+ * goes on as after an unmount. ⚠ The payload is not part of that. A page that moves from one record to the next in the
+ * same component gives the component a `key`, or the last record's result stays on screen.
+ */
+export function useShenoraInvoke<TData = unknown, TPayload = void>(
+  module: string,
+  type: string,
+  options: { scope?: string; timeoutMs?: number; bridge?: ShenoraBridge } = {},
+): ShenoraInvokeResult<TData, TPayload> {
+  const key = keyOf(module, type, options.scope);
+  const [held, setHeld] = useState<{ key: string; snapshot: InvokeSnapshot<TData> }>({ key, snapshot: idle });
+  const route = useRef({ key, module, type, options });
+  route.current = { key, module, type, options };
+  const latest = useRef<{ key: string; stop: AbortController; waiting: boolean } | undefined>(undefined);
+
+  const run = useCallback((payload: TPayload) => {
+    const { key, module, type, options } = route.current;
+    if (latest.current?.waiting && latest.current.key === key) return;
+    const mine = { key, stop: new AbortController(), waiting: true };
+    latest.current = mine;
+    // An answer to an earlier run says nothing about this one.
+    const update = (change: Partial<InvokeSnapshot<TData>>): void => {
+      if (latest.current === mine) setHeld((previous) => ({ key, snapshot: { ...previous.snapshot, ...change } }));
+    };
+    const end = (response: LateResponse<TData> | { success: false; error: Error }): void => {
+      mine.waiting = false;
+      if (response.success) update({ state: 'completed', data: response.data, error: undefined });
+      else if (isCancelled(response.error)) update({ state: 'cancelled', error: undefined });
+      else update({ state: 'failed', error: response.error });
+    };
+
+    setHeld({ key, snapshot: { state: 'running', ...notRunning } });
+    (options.bridge ?? getBridge()).invoke<TData, TPayload>(module, type, {
+      payload,
+      scope: options.scope,
+      timeoutMs: options.timeoutMs ?? Infinity,
+      signal: mine.stop.signal,
+      onProgress: (status) => update({
+        progress: status.progress,
+        detail: status.detail,
+        // Stopped from elsewhere, an activity panel say: told to stop, and still to answer.
+        ...(status.state === IpcRequestStates.Cancelled ? { state: 'stopping' as const } : undefined),
+      }),
+      onLateResponse: end,
+    }).then(
+      (data) => end({ success: true, data }),
+      (error: Error) => {
+        if (mine.stop.signal.aborted && isCancelled(error)) return; // our own abort; onLateResponse has the end
+        end({ success: false, error });
+      },
+    );
+  }, []);
+
+  const cancel = useCallback(() => {
+    const mine = latest.current;
+    if (!mine?.waiting || mine.key !== route.current.key) return;
+    mine.waiting = false;
+    setHeld((previous) => ({ key: mine.key, snapshot: { ...previous.snapshot, state: 'stopping' } }));
+    mine.stop.abort();
+  }, []);
+
+  return { ...(held.key === key ? held.snapshot : idle), run, cancel };
+}
+
+const isCancelled = (error: Error): boolean =>
+  error instanceof ShenoraError && error.code === IpcErrorCodes.operationCancelled;

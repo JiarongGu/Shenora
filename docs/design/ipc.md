@@ -15,7 +15,7 @@ Both sides ship from this repo and are kept in step by a tripwire, not by care (
 | host | `src/Shenora/Core/Ipc/` | the envelope, the pipeline, request tracking, the error boundary |
 | transport (WebView2) | `src/Shenora.Windows/WebView/WebViewIpcBridge.cs` | a WinForms timer, WebView2 events, `PostWebMessageAsString` |
 | transport (Chromium) | `src/Shenora.Chromium/Host/ChromiumIpcBridge.cs` | one bridge per Chromium window over `IpcHostBridge` + `NotificationPump` |
-| transport (mobile) | `src/Shenora.Mobile/Ipc/` (`MobileIpcBridge`, `MobileIpcCore`) | the MAUI `HybridWebView` raw-message channel, compiled into both mobile packages |
+| transport (mobile) | `src/Shenora.Mobile/Ipc/` (`MobileIpcBridge`, `MobileIpcCore`) | the MAUI `HybridWebView` raw-message channel, compiled into both mobile packages; hands each message to the UI thread, which Android does not deliver it on |
 | client | `src/Shenora.React/src/` | correlation, category demux, batch unbundling, the event bus mirror |
 
 **Nothing transport-specific lives in `Core`, and nothing protocol-shaped lives in a transport.** The
@@ -60,7 +60,7 @@ Cancellation is a NORMAL outcome with its own code (`OPERATION_CANCELLED`), mapp
 
 `NotificationPump` owns the bounded drop-oldest queue, the ready gate, coalescing and the guarded
 serialize; it owns no timer and no transport, because which thread may touch a client is a base-specific
-fact. The base drives the tick and calls `TryDrainBatch`.
+fact. The base drives the tick and calls `Flush`, giving it the one thing only it knows: how to send, and whether it did.
 
 - **Buffering starts at CONSTRUCTION**, not at `Open`, so an event emitted during a slow host init still
   reaches the queue.
@@ -68,9 +68,13 @@ fact. The base drives the tick and calls `TryDrainBatch`.
   envelope ride postMessage, a WebSocket or a mobile channel (D16).
 - **Coalescing is opt-in by the EMITTER** (`CoalesceKey`). The pump cannot tell a snapshot from a delta,
   and coalescing deltas loses data.
+- **A loss is counted wherever it happens** (the queue's cap, a payload that cannot be written, a send that failed) and
+  told by the next batch that goes out. A batch that failed is not queued again: one the channel can never take would
+  come back every tick.
 - **The gate re-closes on the document, never on a navigation ATTEMPT.** A trigger that fires for
   navigations which never replace the document closes the gate forever, since the surviving page has
-  already spent its one handshake.
+  already spent its one handshake. The mobile bridge hears of no document, so it closes when the control loses its
+  native view, whose successor always loads the page again; a reload inside one view leaves its gate open.
 
 ## The request lifecycle (D66)
 
@@ -86,6 +90,12 @@ Tracking belongs to the **dispatch boundary**, which is the only place that sees
 outcome; a route reaches its scope through an ambient matched BY REQUEST ID
 (`IpcRequestScopeAccessor.For`), captured once by `IModuleContext` so background work keeps reporting
 against the request that started it.
+
+**A request ends with its own ANSWER, and nothing else says how.** `Cancelled` in the tracker means the token was
+signalled; the handler may still finish. So the client keeps three things apart that one rejection would blur: the caller
+stopped waiting (`OPERATION_CANCELLED` or `TIMEOUT`, at once), how the handler really ended (`onLateResponse`, from the
+answer), and a channel that closed in between (`DISCONNECTED`, where nobody can know). `useShenoraInvoke` turns them into one
+state, with `stopping` for the time in between.
 
 ⚠ **A caller that reports an outcome must propagate the transition's own answer, never infer one.**
 `Cancel` checks under one lock and transitions under another — `CancellationTokenSource.Cancel` runs
@@ -106,7 +116,9 @@ elsewhere.
 ## What is deliberately absent
 
 - **No per-request client cancellation on the transport.** The dispatch token is a LIFETIME; "the client
-  changed its mind" is an app-level CANCEL route carrying the request id (D23).
+  changed its mind" is a CANCEL route carrying the request id (D23), and the client's `invoke({ signal })` posts to it.
+- **No replay of a lost notification.** The batch after a loss carries `dropped`, a count and never which
+  ones, so a page reloads state from its source; a store with a snapshot does that by itself.
 - **No `ConfigureAwait(false)` in the dispatch path.** The pipeline preserves the caller's synchronization
   context by design, because a facade routing a window command must resume on the UI thread. Work a route
   hands OFF to the background is not the dispatch path and must not capture it.

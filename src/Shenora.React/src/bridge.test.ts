@@ -102,7 +102,7 @@ describe('ShenoraBridge', () => {
     const promise = bridge.invoke('APP', 'PICK', { timeoutMs: Infinity });
     bridge.dispose();
 
-    await expect(promise).rejects.toMatchObject({ code: IpcErrorCodes.noTransport });
+    await expect(promise).rejects.toMatchObject({ code: IpcErrorCodes.disconnected });
   });
 
   it('an unbounded fallback call is not raced against a timer', async () => {
@@ -294,8 +294,8 @@ describe('ShenoraBridge', () => {
 
     configureBridge({ transport: new FakeTransport(), eventBus: new ShenoraEventBus() });
 
-    await expect(finite).rejects.toMatchObject({ code: IpcErrorCodes.noTransport });
-    await expect(unbounded).rejects.toMatchObject({ code: IpcErrorCodes.noTransport });
+    await expect(finite).rejects.toMatchObject({ code: IpcErrorCodes.disconnected });
+    await expect(unbounded).rejects.toMatchObject({ code: IpcErrorCodes.disconnected });
     expect(vi.getTimerCount()).toBe(0);
     expect(transport.subscribed).toBe(false);
     vi.useRealTimers();

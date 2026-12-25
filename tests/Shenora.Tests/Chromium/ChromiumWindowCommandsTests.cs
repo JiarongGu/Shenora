@@ -177,7 +177,7 @@ public class ChromiumWindowCommandsTests
         var origins = ChromiumOrigins.For("app.local", null, isDevelopment: false);
         var ui = new CefUiDispatcher(_ => true, () => true);
         return new ChromiumWindow(name, options, new ChromiumServing(null, origins, new ChromiumInterceptor()), origins,
-            w => new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = new MessageDispatcher() }, ui, _ => { }, (_, _) => true),
+            w => new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = new MessageDispatcher() }, ui, _ => true, (_, _) => true),
             _ => { }, null);
     }
 }

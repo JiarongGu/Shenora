@@ -1,94 +1,14 @@
 import type { ShenoraBridge } from './bridge.js';
 import type { ShenoraEventBus } from './eventBus.js';
 import { createShenoraStore, type ShenoraStore } from './store.js';
-import type { IpcError } from './types.js';
-
-/**
- * Mirrors `Shenora.Core.Ipc.IpcRequestState` (design §4.2), pinned against the host by
- * `WireMirrorTests.Every_request_state_exists_on_both_sides`.
- */
-export const IpcRequestStates = {
-  Running: 'running',
-  Completed: 'completed',
-  Failed: 'failed',
-  Cancelled: 'cancelled',
-} as const;
-
-/** One of {@link IpcRequestStates}. */
-export type IpcRequestState = (typeof IpcRequestStates)[keyof typeof IpcRequestStates];
-
-/**
- * Mirrors `Shenora.Core.Ipc.IpcRequestEvents`, pinned against the host by
- * `WireMirrorTests.Request_event_names_match_the_host`.
- */
-export const IpcRequestEventTypes = {
-  Updated: 'REQUEST_UPDATED',
-
-  /**
-   * One or more request ids left the host with no corresponding `Updated` snapshot — history eviction
-   * and `CLEAR_FINISHED`. Payload is `{ requestIds: string[] }`; {@link createRequestsStore} folds it
-   * by deleting those ids.
-   */
-  Removed: 'REQUEST_REMOVED',
-} as const;
-
-/**
- * Mirrors the route names `Shenora.Modules.Requests.IpcRequestsModule` switches on, pinned by
- * `WireMirrorTests.Request_route_names_match_the_hosts_module`.
- */
-export const IpcRequestRoutes = {
-  List: 'LIST',
-  Cancel: 'CANCEL',
-  ClearFinished: 'CLEAR_FINISHED',
-} as const;
-
-/**
- * Default `Shenora.Core.Ipc.IpcRequestTrackerOptions.ModuleName` — pinned by
- * `WireMirrorTests.The_default_requests_module_name_matches_the_host`.
- */
-export const IpcRequestsModuleName = 'SHENORA.REQUESTS';
-
-/**
- * Mirrors `Shenora.Core.Ipc.IpcLabel` — human-facing text the HOST never renders itself: an
- * untranslated fallback plus an app i18n key and interpolation parameters.
- */
-export interface IpcLabel {
-  text?: string;
-  key?: string;
-  parameters?: Record<string, string>;
-}
-
-/**
- * Mirrors `Shenora.Core.Ipc.IpcProgress` — how far a tracked operation has gotten, in the APP's own
- * unit rather than a kit-assumed percent. `unit` is app-defined (`'bytes'`, `'files'`, `'percent'`)
- * and the kit never interprets it.
- *
- * ⚠ `total` undefined means there is NO known total — an absolute count with nothing to divide by,
- * never zero. Render a ratio only when it is set; the README has the example.
- */
-export interface IpcProgress {
-  value: number;
-  total?: number;
-  unit?: string;
-}
-
-/**
- * Mirrors `Shenora.Core.Ipc.IpcRequestStatus` — a full snapshot of one tracked operation. Every lifecycle
- * transition (start, progress, terminal) publishes one of these under `REQUEST_UPDATED`, so the
- * client folds by `id`: last write wins, with no cross-type ordering hazard.
- */
-export interface IpcRequestStatus {
-  id: string;
-  module: string;
-  type: string;
-  scope?: string;
-  state: IpcRequestState;
-  progress?: IpcProgress;
-  detail?: IpcLabel;
-  error?: IpcError;
-  startedAt: string;
-  finishedAt?: string;
-}
+import {
+  IpcRequestEventTypes,
+  IpcRequestRoutes,
+  IpcRequestsModuleName,
+  IpcRequestStates,
+  type IpcRequestState,
+  type IpcRequestStatus,
+} from './types.js';
 
 /** The terminal states — everything that is not in flight. */
 const TERMINAL_STATES: ReadonlySet<IpcRequestState> = new Set([

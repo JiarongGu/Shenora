@@ -31,14 +31,75 @@ const { data, loading, refetch } = useShenoraQuery<Note[]>('NOTES', 'GET_ALL');
 useShenoraEvent<Note>('NOTES', 'ADDED', (note) => refetch());
 ```
 
+`useShenoraQuery` is for **reads**. It fetches again when its payload changes, and cancels a fetch nobody waits for any more, so a
+command belongs in `invoke`. `data` is always the answer to the inputs of this render: other inputs start again at `undefined`, and a
+`refetch` keeps what is shown until its answer comes.
+
 Failed calls reject with `ShenoraError` — a structured `code` (an i18n key: translate
 `errors.{code}`) plus interpolation `parameters`, never raw host exception text.
 
-### Long-running work: post, then read a store
+### A slow request, from the click to how it ended
 
-`invoke` awaits a correlated reply and carries a timeout, and its handler's synchronous segment runs
-on the host's **UI thread** — so it is for calls that are quick and UI-thread-safe. Everything else
-posts and streams results back as events:
+`useShenoraInvoke` is one request with a stop button. It has no time limit unless you set `timeoutMs`:
+
+```tsx
+const scan = useShenoraInvoke<ScanResult, { path: string }>('LIBRARY', 'SCAN');
+
+<button disabled={scan.state === 'running'} onClick={() => scan.run({ path })}>Scan</button>
+<button disabled={scan.state !== 'running'} onClick={scan.cancel}>Stop</button>
+{scan.progress && <progress value={scan.progress.value} max={scan.progress.total} />}
+```
+
+On the host it is an ordinary route. It can be stopped because it passes its `CancellationToken` on, and it shows progress because
+it calls `context.Report(new IpcProgress(done, total, "files"))`.
+
+**Asking for a stop does not make it one.** `cancel` moves to `stopping`, and the host's answer decides what follows:
+
+| `state` | What happened |
+|---|---|
+| `cancelled` | The handler stopped. |
+| `completed` | It finished before the stop reached it, or never looked at its token. `data` is the result. |
+| `failed` | It broke. With code `DISCONNECTED` the channel closed first, and with `TIMEOUT` your `timeoutMs` ran out: **the work may have run**, so read the host's state before sending it again. |
+
+Unmounting does not stop the work. Add `useEffect(() => scan.cancel, [scan.cancel])` where it should. A component mounted
+later, or the page after a reload, starts `idle` while the work goes on: `useShenoraRequests` lists what is running.
+
+Another `scope` (or `module`, or `type`) starts `idle` too, and shows nothing of the run before it. The payload is given to `run`,
+so the hook cannot tell one record from the next: give a component that moves between records a `key`.
+
+Outside a component, or for anything the hook does not cover, `invoke` has the same four parts:
+
+```ts
+const stop = new AbortController();
+getBridge().invoke<ScanResult>('LIBRARY', 'SCAN', {
+  payload: { path },
+  timeoutMs: Infinity,                          // the bridge's default is 30 s
+  signal: stop.signal,                          // rejects at once, and cancels the handler
+  onProgress: (status) => show(status.progress),
+  onLateResponse: (end) => {                    // how a request you gave up on really ended, once
+    if (end.success) undo(end.data);
+  },
+}).then(use, (error: ShenoraError) => { /* the table below */ });
+```
+
+| `error.code` | What is known about the work |
+|---|---|
+| `OPERATION_CANCELLED` | You aborted it (then `onLateResponse` has the end), or it was cancelled elsewhere and has stopped. |
+| `TIMEOUT` | You stopped waiting; **the handler is still running**. For a deadline that stops it, pass `signal: AbortSignal.timeout(ms)`. |
+| `NO_TRANSPORT` | It was never sent: nothing ran. |
+| `DISCONNECTED` | It was sent, and the channel closed before the answer: nobody knows. |
+| any other | The handler's own failure. |
+
+If the host had to drop notifications, `onProgress` asks for the request's current state by itself, so a progress bar does not
+stay where the last delivered event left it.
+
+⚠ A handler's code before its first `await` runs on the host's **UI thread**, and slow work there freezes the window. That is
+true of every request, awaited or posted.
+
+### Work many components watch: post, then read a store
+
+Work that streams its results, or that has to be there for a component mounted later, belongs in a store. Post it, and
+fold its events:
 
 ```ts
 const useDeploy = createShenoraStore('DEPLOY', {
@@ -83,9 +144,9 @@ useShenoraRequests.actions.cancel(requestId);   // XMLHttpRequest.abort() — th
 useShenoraRequests.actions.clearFinished();
 ```
 
-🔴 **The id is the one you already have.** `requestId` is the `id` `post` returned — there is no
-second identity to correlate. Cancelling it targets the token the route is running under. ⚠ `invoke` hands back
-no id, so work you may need to cancel is work you `post`.
+🔴 **The id is the one you already have.** `requestId` is the `id` `post` returned, or a row's own `id`: there is no
+second identity to correlate. Cancelling it targets the token the route is running under. An `invoke` you may want to
+stop takes a `signal` instead.
 
 ⚠ **Most requests never appear here, and that is the design.** The host stays SILENT for the first
 50 ms (`IpcRequestTrackerOptions.GracePeriod`): a request that finishes inside that window emits no

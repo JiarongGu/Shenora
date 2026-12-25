@@ -176,12 +176,12 @@ internal sealed unsafe class ChromiumBrowser
     /// <summary>A drag carrying these files entered the page. Any thread.</summary>
     public void FilesDraggedIn(string[] files) => Interlocked.Exchange(ref _draggedFiles, files);
 
-    /// <summary>Run <see cref="ChromiumTransport.PushScript"/> in the page's main frame. UI thread.</summary>
-    public void Push(string message)
+    /// <summary>Run <see cref="ChromiumTransport.PushScript"/> in the page's main frame; false when there is none. UI thread.</summary>
+    public bool Push(string message)
     {
-        if (_browser == null) return;
+        if (_browser == null) return false;
         using var frame = new CefRef<_cef_frame_t>(_browser->get_main_frame(_browser));
-        if (frame.IsNull) return;
+        if (frame.IsNull) return false;
         var code = ChromiumTransport.PushScript(message);
         fixed (char* c = code)
         {
@@ -189,6 +189,7 @@ internal sealed unsafe class ChromiumBrowser
             var empty = default(_cef_string_utf16_t);
             frame.Ptr->execute_java_script(frame.Ptr, &script, &empty, 0);
         }
+        return true;
     }
 
     /// <summary>

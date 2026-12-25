@@ -41,6 +41,9 @@ public sealed class IpcRequestTrackerOptions
     /// <summary>Clock, injectable so tests drive the grace period and throttle deterministically.</summary>
     public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 
-    /// <summary>Diagnostics sink. Guarded — a throwing sink cannot fault a dispatch.</summary>
+    /// <summary>
+    /// Diagnostics sink. Guarded — a throwing sink cannot fault a dispatch. Left null in an application, it is the
+    /// container's <see cref="ILoggerFactory"/>.
+    /// </summary>
     public ILogger? Log { get; set; }
 }

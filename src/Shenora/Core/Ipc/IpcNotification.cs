@@ -29,7 +29,7 @@ public sealed class IpcNotification
     /// HOST-SIDE ONLY — never serialized, and deliberately absent from the TS mirror, because the
     /// coalescing has already happened by the time a batch leaves. While this notification is still
     /// buffered, a later one with the same <see cref="Module"/>, <see cref="Type"/>,
-    /// <see cref="Scope"/> and key REPLACES it (<see cref="NotificationPump.TryDrainBatch"/>); null means
+    /// <see cref="Scope"/> and key REPLACES it (<see cref="NotificationPump.Flush"/>); null means
     /// it is never dropped.
     /// <para>
     /// ⚠ Only a FULL-SNAPSHOT payload may set it — see

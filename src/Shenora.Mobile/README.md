@@ -7,7 +7,7 @@ published by accident.
 
 ```
 Shenora.Mobile/          ← you are here. Source only.
-  Ipc/                   MobileIpcBridge — the HybridWebView transport; MobileIpcCore, the MAUI-free half a test compiles
+  Ipc/                   MobileIpcBridge — the HybridWebView transport; MobileIpcCore, its MAUI-free half. Shenora.Tests compiles both
   Threading/             MobileUiDispatcher — the ONE UI-marshalling owner on this shell
   Services/              the Core shell contracts MAUI Essentials can honour
   WebView/               the interceptor, safe-area insets, the media surface, page transparency

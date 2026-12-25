@@ -27,6 +27,44 @@ public class IpcRequestTrackerTests
     }
 
     /// <summary>
+    /// One request dispatched twice (a scoped container's dispatcher sharing this tracker) is one row: the inner end
+    /// used to remove it, and a CANCEL for the outer, still running, then found nothing.
+    /// </summary>
+    [Fact]
+    public void A_nested_dispatch_of_the_same_request_leaves_the_outer_one_cancellable()
+    {
+        var (tracker, events, clock) = Build();
+        var request = Request();
+        var outer = tracker.Begin(request);
+        var inner = tracker.Begin(request, outer.CancellationToken);
+        inner.Report(new IpcProgress(1, 2, "steps"), null);
+        inner.Dispose();
+
+        clock.Advance(TimeSpan.FromMilliseconds(50));
+        var status = Payload(Assert.Single(events));
+        Assert.Equal(IpcRequestState.Running, status.State);
+        Assert.Equal(new IpcProgress(1, 2, "steps"), status.Progress);
+
+        Assert.True(tracker.Cancel(request.Id));
+        Assert.True(outer.CancellationToken.IsCancellationRequested);
+        outer.Dispose();
+    }
+
+    /// <summary>A cancel reaches the inner dispatch too, which is the one doing the work.</summary>
+    [Fact]
+    public void A_cancel_reaches_a_nested_dispatch()
+    {
+        var (tracker, _, _) = Build();
+        var request = Request();
+        using var outer = tracker.Begin(request);
+        using var inner = tracker.Begin(request);
+
+        Assert.True(tracker.Cancel(request.Id));
+
+        Assert.True(inner.CancellationToken.IsCancellationRequested);
+    }
+
+    /// <summary>
     /// 🔴 THROTTLED PROGRESS IS DELAYED, NEVER LOST. A report inside the interval is held, and published when the
     /// interval ends — the throttle used to be leading-edge only, so a burst followed by a quiet stretch left the
     /// page on the burst's FIRST value until the next report or the end.

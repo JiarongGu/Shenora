@@ -106,6 +106,16 @@ window.Destroying += (_, _) =>
 completion while the page that asked dies with the window. Write mobile handlers so the side effect
 is what matters — the user's file gets written; nobody is left to hear the answer.
 
+**The page that comes next can still find the work.** After its handshake it asks `SHENORA.REQUESTS`/`LIST` for what is
+running, follows the entry through `REQUEST_UPDATED`, and stops it with `CANCEL` and the entry's id. That holds after a
+reload and after a recreation. The mobile sample's "slow work" row does it (`findInherited` in its `index.html`).
+What the bridge would have pushed while there was no page waits for the next one's handshake.
+
+**A handler runs on the UI thread on a phone too**, up to its first `await` and after it, as on the desktop shells. Android
+delivers a page's message on a thread of the web view's own and holds the page's script until it is taken; the
+bridge hands it over at once. So take slow synchronous work off the thread yourself (`Task.Run` inside the
+handler), or it holds the app's window.
+
 **The client needs no MAUI-specific code.** `@shenora/react`'s `ShenoraBridge` detects the host, so
 `invoke`/`post` work unchanged from the desktop shell. ⚠ **The page MUST load MAUI's bridge script**
 (`<script src="_framework/hybridwebview.js"></script>` on .NET 10). Without it `window.HybridWebView`

@@ -47,7 +47,9 @@ a rule is read as instructions — this line pointed at a folded package and a r
   bound is unsatisfiable by a plain `interface` (no implicit index signature), so the documented example
   did not compile; and satisfying it widens `keyof TRequests & string` back to `string`, which makes
   typos compile and collapses every payload to `unknown` — the feature silently checking nothing.
-- **Raw exception text never crosses the bridge (design §5) — EVERY error path.** Wire errors are
+- **Raw exception text never crosses the bridge (design §5) — EVERY error path**, so the host's log is the only place it is, and
+  no module may lose it there: `ModuleBase` catches what a route throws, and one given no logger writes to its dispatcher's
+  (`DispatchLogger`). Every module in the docs is one of those, and its failures were told to nobody. Wire errors are
   `{code, message?, parameters?}`; unknown exceptions cross as `UNKNOWN_ERROR` + the exception
   TYPE name only, details go to the host log. This holds in `MessageDispatcher.DispatchAsync`/
   `UseErrorHandler`, `ModuleBase`, `PayloadHelper` (the wire message carries only the key — the
@@ -88,9 +90,9 @@ a rule is read as instructions — this line pointed at a folded package and a r
   other cancel (one code for one outcome, and the never-throws contract holds); a decorator MUST
   forward the token, since dropping it silently disables cancellation for everything behind it; and
   work a route hands OFF to the background outlives the request, so it needs its own token — capturing
-  this one kills long work the moment the page navigates. What the client "cancel this operation" case
-  needs is an app-level CANCEL route carrying the operation id, never a transport concern: a one-way
-  `post` has no caller waiting. A navigation does not cancel either: the request in flight finishes and its
+  this one ends long work with the page. The page stopping ONE request is the CANCEL route carrying its
+  id, never a transport concern: `invoke({ signal })` posts to it, and the tracker's scope is what links it to
+  the handler's token. A navigation does not cancel either: the request in flight finishes and its
   response goes into the new document, whose client drops the unknown id (a cancelled handler would abort a
   save for a page already gone). Pinned on the Chromium and WebView2 bridges (`…in_flight_across…`).
 - **A test that awaits a cancellable operation must be BOUNDED (`WaitAsync`), not bare.** If the token
@@ -331,7 +333,8 @@ not thread-pool tasks**.
   flush on the UI thread; a headless base can use a bare `PeriodicTimer`), so `WebViewIpcBridge`
   keeps only the `Forms.Timer`, the WebView2 event wiring (`ContentLoading`→`Close`,
   `READY`→`Open`, `ProcessFailed`→`Close`) and `PostWebMessageAsString`, and calls
-  `TryDrainBatch` on its own schedule. A second, non-WinForms base gets every one of the pump's
+  `Flush(send)` on its own schedule. ⚠ **`send` must answer false when the page was not given the message**: a batch lost
+  there is what the next one's `dropped` tells the page, and a page that is not told keeps a wrong state for good. A second, non-WinForms base gets every one of the pump's
   already-paid-for bug fixes (P5.5 H2/H3) by construction instead of re-earning them.
 - **`Cancel` refuses an unknown or already-finished id, rather than pretending to succeed.**
   `IIpcRequestTracker.Cancel(requestId)` signals the request's token FIRST — so a body observing it
@@ -377,7 +380,12 @@ not thread-pool tasks**.
 - JSON `null` == absent on this wire (`IpcJson` omits nulls; the client convention is
   `undefined`) — `PayloadHelper` treats an explicit null as missing on purpose.
 - The client bridge fails fast after `dispose()` (`NO_TRANSPORT`) — stale instances captured
-  before `configureBridge` replaced the default otherwise burn the full 30 s timeout per call.
+  before `configureBridge` replaced the default otherwise burn the full 30 s timeout per call. What was already
+  in flight ends as `DISCONNECTED` instead: the first never ran, the second may have, and an app that retries needs to
+  know which.
+- **An accepted cancel is not a stopped handler.** Only the request's own answer says how it ended, so UI that shows
+  "stopped" on the abort, or on a `cancelled` snapshot, is wrong for every handler past its last token check
+  (`RequestLifecycleTests`, `useShenoraInvoke`'s `stopping`).
 - 🔴 **An options type's property accessors must match HOW it is handed over, and the mismatch is a
   compile error that reads as a mystery.** The kit has both shapes on purpose:
   | handed over as | accessors | example |

@@ -15,10 +15,10 @@ public interface IMessageDispatcher
     /// requests and escaped exceptions become structured error responses (see
     /// <see cref="MessageDispatcher.DispatchAsync"/>). This is the transports' entry point.
     /// <para>
-    /// ⚠ <b>The token is the caller's LIFETIME, not a per-request client cancel.</b> A transport passes
-    /// one tied to its own, so a handler still running when the page goes away learns nobody is
-    /// listening. "The client changed its mind" is an app-level CANCEL route carrying the request id
-    /// instead (D23; <see cref="IpcRequestsModule"/> ships it). Cancellation reaches the client as
+    /// ⚠ <b>The token given HERE is the caller's LIFETIME.</b> A transport passes one tied to its own, so a
+    /// handler still running when the page goes away learns nobody is listening. The token the handler RECEIVES
+    /// fires for that and for a cancel of this one request, which arrives as a route carrying its id
+    /// (<see cref="IpcRequestsModule"/>, with tracking on). Cancellation reaches the client as
     /// <see cref="IpcErrorCodes.OperationCancelled"/>, never as a throw.
     /// </para>
     /// </summary>

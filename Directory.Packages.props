@@ -15,4 +15,10 @@
   <ItemGroup>
     <PackageVersion Include="Shenora.Chromium.Codecs.win-x64" Version="154.0.32" />
   </ItemGroup>
+
+  <!-- MAUI's controls without a platform, for tests/: MobileIpcBridgeTests runs the mobile bridge on the real HybridWebView.
+       The same version as the Microsoft.Maui.Controls the shells compile against (src/Directory.Packages.props). -->
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.Maui.Controls.Core" Version="10.0.20" />
+  </ItemGroup>
 </Project>

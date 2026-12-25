@@ -32,6 +32,8 @@ export class ShenoraEventBus {
   private byModule = new Map<string, Set<Subscription>>();
   /** Catch-all subscriptions. */
   private all = new Set<Subscription>();
+  /** Told when the host lost notifications; see {@link subscribeToLoss}. */
+  private loss = new Set<(dropped: number) => void>();
 
   /**
    * Subscribe to one (module, type), optionally narrowed to a scope; returns the cleanup function
@@ -101,8 +103,32 @@ export class ShenoraEventBus {
     }
   }
 
+  /**
+   * Hear that the host LOST notifications bound for this page (its queue overflowed while the page was away or
+   * loading); returns the cleanup function. Which events went is not known, so the only correct answer is to reload
+   * state from its source. A store with a `snapshot` does that by itself.
+   */
+  subscribeToLoss(handler: (dropped: number) => void): () => void {
+    // Wrapped, so one function subscribed twice is two subscriptions, as in the other breadths.
+    const own = (dropped: number): void => handler(dropped);
+    this.loss.add(own);
+    return () => { this.loss.delete(own); };
+  }
+
+  /** Report a loss to {@link subscribeToLoss}'s handlers. The bridge calls it AFTER delivering the batch that said so. */
+  reportLoss(dropped: number): void {
+    for (const handler of [...this.loss]) {
+      try {
+        handler(dropped);
+      } catch (error) {
+        console.error('[shenora] notification-loss handler failed:', error);
+      }
+    }
+  }
+
   /** Remove every subscription (tests). */
   clear(): void {
+    this.loss.clear();
     this.exact.clear();
     this.byModule.clear();
     this.all.clear();

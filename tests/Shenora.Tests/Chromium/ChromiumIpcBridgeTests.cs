@@ -12,7 +12,7 @@ namespace Shenora.Tests.Chromium;
 /// </summary>
 public class ChromiumIpcBridgeTests
 {
-    private sealed class FakeHost
+    internal sealed class FakeHost
     {
         public readonly Queue<Action> Ui = new();
         public readonly List<string> Pushed = new();
@@ -27,6 +27,8 @@ public class ChromiumIpcBridgeTests
         }
 
         public bool Schedule(TimeSpan delay, Action work) { Ticks.Enqueue(work); return true; }
+
+        public bool Push(string json) { Pushed.Add(json); return true; }
 
         public void RunUi()
         {
@@ -50,7 +52,7 @@ public class ChromiumIpcBridgeTests
         var dispatcher = new MessageDispatcher();
         dispatcher.MapRoute("TEST", "ECHO", request => new { echoed = request.Payload });
         var bridge = new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = dispatcher, EventBus = bus },
-            host.Dispatcher, host.Pushed.Add, host.Schedule);
+            host.Dispatcher, host.Push, host.Schedule);
         bridge.Start();
         host.RunUi();   // the tick starts on the bridge's thread
         return (bridge, host, bus);
@@ -85,7 +87,7 @@ public class ChromiumIpcBridgeTests
         var host = new FakeHost();
         var ready = 0;
         var bridge = new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = new MessageDispatcher(), OnClientReady = () => ready++ },
-            host.Dispatcher, host.Pushed.Add, host.Schedule);
+            host.Dispatcher, host.Push, host.Schedule);
         bridge.Start();
         host.RunUi();
 
@@ -131,7 +133,7 @@ public class ChromiumIpcBridgeTests
             return IpcResponse.CreateSuccess(request.Id, null);
         });
         var bridge = new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = dispatcher, EnterWindow = () => ChromiumBrowserContext.Enter(window) },
-            host.Dispatcher, host.Pushed.Add, host.Schedule);
+            host.Dispatcher, host.Push, host.Schedule);
 
         bridge.Incoming(Request("TEST", "WHO"));
         await SettleAsync(host);
@@ -147,7 +149,7 @@ public class ChromiumIpcBridgeTests
         // A second window on the SAME bus, as every window of the shell is: a bus event would reach it.
         var otherHost = new FakeHost();
         var other = new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = new MessageDispatcher(), EventBus = bus },
-            otherHost.Dispatcher, otherHost.Pushed.Add, otherHost.Schedule);
+            otherHost.Dispatcher, otherHost.Push, otherHost.Schedule);
         other.Start();
         var onBus = 0;
         using var _ = bus.SubscribeToAll(_ => { onBus++; return Task.CompletedTask; });
@@ -219,7 +221,7 @@ public class ChromiumIpcBridgeTests
         var host = new FakeHost();
         var page = ChromiumDropZonesTests.Window("chromium");
         var bridge = new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = dispatcher, EnterWindow = () => ChromiumBrowserContext.Enter(page) },
-            host.Dispatcher, host.Pushed.Add, host.Schedule);
+            host.Dispatcher, host.Push, host.Schedule);
         bridge.Incoming(Request(ChromiumDropZones.Module, ChromiumDropZones.RegisterType, new { zoneId = "z1" }));
         await SettleAsync(host);
 
@@ -283,7 +285,7 @@ public class ChromiumIpcBridgeTests
     /// push was never called and the test passed with no guard at all.)
     /// </summary>
     [Fact]
-    public async Task A_throwing_push_neither_escapes_nor_stops_the_tick()
+    public async Task A_throwing_push_neither_escapes_nor_stops_the_tick_and_the_page_is_told_what_it_missed()
     {
         var host = new FakeHost();
         var bus = new EventBus();
@@ -292,7 +294,7 @@ public class ChromiumIpcBridgeTests
         var bridge = new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = new MessageDispatcher(), EventBus = bus },
             host.Dispatcher, json =>
             {
-                if (!failing) { host.Pushed.Add(json); return; }
+                if (!failing) return host.Push(json);
                 attempts++;
                 throw new InvalidOperationException("frame gone");
             }, host.Schedule);
@@ -307,6 +309,11 @@ public class ChromiumIpcBridgeTests
 
         Assert.Equal(1, attempts);   // the push was made, and threw
         Assert.Single(host.Ticks);   // re-scheduled after the failure
+
+        failing = false;
+        bus.Emit(new EventMessage { Module = "TEST", Type = "AFTER" });
+        host.Tick();
+        Assert.Contains("\"dropped\":1", host.Pushed[^1]);
     }
 
     /// <summary>
@@ -345,7 +352,7 @@ public class ChromiumIpcBridgeTests
         var host = new FakeHost();
         var dispatcher = new Ipc.ParkedDispatcher();
         var bridge = new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = dispatcher },
-            host.Dispatcher, host.Pushed.Add, host.Schedule);
+            host.Dispatcher, host.Push, host.Schedule);
         bridge.Start();
         host.RunUi();
         bridge.Incoming(Request(IpcHostBridge.HandshakeModule, IpcHostBridge.HandshakeType));
@@ -396,7 +403,7 @@ public class ChromiumIpcBridgeTests
         var browser = new ChromiumBrowser("main",
             new ChromiumServing(null, origins, new ChromiumInterceptor()), origins,
             _ => new ChromiumIpcBridge(new ChromiumIpcBridgeOptions { Dispatcher = new MessageDispatcher() },
-                host.Dispatcher, host.Pushed.Add, host.Schedule), null);
+                host.Dispatcher, host.Push, host.Schedule), null);
         browser.Bridge.Start();
         host.RunUi();
         browser.Bridge.Incoming(Request(IpcHostBridge.HandshakeModule, IpcHostBridge.HandshakeType));

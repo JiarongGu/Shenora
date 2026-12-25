@@ -63,9 +63,25 @@ public sealed class IpcRequestTracker : IIpcRequestTracker, IDisposable
 
         lock (_lock)
         {
+            if (_entries.TryGetValue(request.Id, out var known))
+            {
+                // The same request dispatched again while it runs (a middleware or a scoped container handing it to
+                // another dispatcher that shares this tracker) is still ONE request to the page. A second entry replaced
+                // the first, and the inner dispatch's end then removed it: the outer went on running with nothing for
+                // CANCEL to find, and its grace timer was left to fire for an entry no longer there.
+                if (known.State == IpcRequestState.Running)
+                {
+                    cts.Dispose();
+                    return new JoinedScope(this, known.Id,
+                        CancellationTokenSource.CreateLinkedTokenSource(known.Cts!.Token, cancellationToken));
+                }
+
+                // A finished id used again starts over. Its place in the history goes with it, or pruning that place
+                // would later drop the entry that is running.
+                _finishedOrder.Remove(known.Id);
+            }
+
             entry.Sequence = _nextSequence++;
-            // Last writer wins on a duplicate id: refusing here would fail the DISPATCH over a
-            // bookkeeping detail.
             _entries[request.Id] = entry;
 
             // Scheduled, never awaited, and it publishes NOTHING if the request beats it. Zero grace
@@ -411,6 +427,24 @@ public sealed class IpcRequestTracker : IIpcRequestTracker, IDisposable
 
         /// <summary>Identifies <see cref="Trailing"/>'s callback, so one from a timer since replaced does nothing.</summary>
         public object? TrailingToken { get; set; }
+    }
+
+    /// <summary>
+    /// The scope of a dispatch nested in one already tracked. It reports into that entry and a CANCEL reaches it, but it
+    /// ends nothing: the outermost dispatch owns the outcome, because its answer is the one the page gets.
+    /// </summary>
+    private sealed class JoinedScope(IpcRequestTracker tracker, string id, CancellationTokenSource linked) : IIpcRequestScope
+    {
+        public string RequestId { get; } = id;
+
+        public CancellationToken CancellationToken { get; } = linked.Token;
+
+        public void Report(IpcProgress? progress = null, IpcLabel? detail = null) =>
+            tracker.Report(RequestId, progress, detail);
+
+        public void Fail(IpcError error) => ArgumentNullException.ThrowIfNull(error);
+
+        public void Dispose() => linked.Dispose();
     }
 
     /// <summary>The per-request scope handed to the dispatch path.</summary>

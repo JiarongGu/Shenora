@@ -105,7 +105,7 @@ export function createWebView2Transport(): ShenoraTransport | null {
  * Asymmetric by the platform's design: sending goes through `window.HybridWebView.SendRawMessage`,
  * while receiving is a `HybridWebViewMessageReceived` CustomEvent dispatched on `window`. Both
  * directions carry the same JSON envelopes the desktop shell speaks; the host side is
- * `Shenora.Maui.MauiIpcBridge`.
+ * `Shenora.Mobile.MobileIpcBridge`.
  */
 export function createHybridWebViewTransport(): ShenoraTransport | null {
   const host = webViewWindow();
@@ -162,14 +162,15 @@ export function createChromiumTransport(): ShenoraTransport | null {
   const own = listeners;
   // A post the shell did not take is ANSWERED here, as the host would answer a refusal: swallowed, an `invoke` waited
   // for its timeout, and one with none (a file dialog's) waited for ever, while a one-way `post` was lost unreported.
-  const refuse = (message: string, why: string): void => {
+  // The shell reads a post BEFORE it answers it, so only an answer proves the post was refused: with none it may have run.
+  const refuse = (message: string, code: string, why: string): void => {
     let request: { id?: unknown; module?: unknown; type?: unknown };
     try { request = JSON.parse(message) as typeof request; } catch { return; }
     if (request === null || typeof request !== 'object' || typeof request.id !== 'string') return;
     const module = String(request.module ?? ''), type = String(request.type ?? '');
     const answer = JSON.stringify({
       category: IpcCategories.ipc, id: request.id, success: false,
-      error: { code: IpcErrorCodes.noTransport, message: `The shell did not take ${module}.${type}: ${why}.`, parameters: { module, type } },
+      error: { code, message: `The shell did not take ${module}.${type}: ${why}.`, parameters: { module, type } },
     });
     for (const listener of [...own]) listener(answer);
   };
@@ -178,8 +179,8 @@ export function createChromiumTransport(): ShenoraTransport | null {
     // 1,500 of 1,500 one-way posts in order, though no spec promises it.
     post: (message) => {
       void fetch(marker.ipc, { method: 'POST', body: message }).then(
-        (response) => { if (!response.ok) refuse(message, `it answered ${response.status}`); },
-        () => refuse(message, 'the post failed'));
+        (response) => { if (!response.ok) refuse(message, IpcErrorCodes.noTransport, `it answered ${response.status}`); },
+        () => refuse(message, IpcErrorCodes.disconnected, 'the post failed'));
     },
     subscribe: (listener) => {
       own.add(listener);

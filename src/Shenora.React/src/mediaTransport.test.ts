@@ -112,6 +112,21 @@ describe('useMediaTransport', () => {
     expect(result.current.status?.position).toBe(42);
   });
 
+  it('drops a command\'s own answer once a later command was sent', async () => {
+    const answers: Array<(a: Answer) => void> = [];
+    const host = createHost({
+      status: () => new Promise<Answer>(() => {}),
+      command: () => new Promise<Answer>((resolve) => { answers.push(resolve); }),
+    });
+    const { result } = renderHook(() => useMediaTransport({ bridge: host.bridge }));
+
+    act(() => { void result.current.load('a'); void result.current.load('b'); });
+    await act(async () => { answers[1]!({ state: 'Paused', position: 0, duration: 20 }); });
+    await act(async () => { answers[0]!({ state: 'Paused', position: 0, duration: 999 }); });
+
+    expect(result.current.status?.duration).toBe(20);
+  });
+
   /** The same reading is BELIEVED when no command intervened, or the test above would pass on a hook
    * that ignores every status answer it ever receives. */
   it('believes a status answer when no command intervened', async () => {

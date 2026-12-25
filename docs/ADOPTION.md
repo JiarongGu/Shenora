@@ -397,9 +397,9 @@ if both sides of your IPC funnel through one place, which they usually do.
 
 **Keep your message shape.** If your app posts fire-and-forget messages and streams results back as
 events, that is the RIGHT default for a desktop app and Shenora does not ask you to change it. Use
-`bridge.post` for it; reserve the correlated `bridge.invoke` for calls that are **quick and
-UI-thread-safe**, because the dispatch pipeline preserves the caller's synchronization context by
-design, so a route's synchronous segment runs on the UI thread. Measured on the sample: the same 3 s
+`bridge.post` for it, and the correlated `bridge.invoke` (in a component, `useShenoraInvoke`) where one
+caller waits for the end. Either way a route's code before its first `await` runs on the UI thread, because
+the dispatch pipeline preserves the caller's synchronization context by design. Measured on the sample: the same 3 s
 of work stalls the UI thread 2 027 ms when left in the route and 0 ms when handed off and streamed.
 See `docs/DECISIONS.md` D23.
 
@@ -425,8 +425,9 @@ Both were written against this surface and run before this guide claimed they co
   document shape your handler expects from `request.Payload` (if your client spread the payload at
   the top level, nest/unnest here — it is a few lines). Return `null`: your modules answer with
   events, which is the `post` shape, and answering at all is what buys correlation. Emit through
-  `context.Publish(type, payload, scope)` (or `IEventBus.EmitAsync(module, type, payload)` directly,
-  if you're not yet on `ModuleBase`'s context). Nothing about this needs Windows, so the adapter can
+  `context.Publish(type, payload, scope)`, with the app's bus handed to the base class (`ModuleBase(events: events)`:
+  it throws without), or through `IEventBus.EmitAsync(module, type, payload)` directly if you're not yet on `ModuleBase`'s
+  context. Nothing about this needs Windows, so the adapter can
   live in a `net10.0` project (see Stage 4).
 - **Client side.** `bridge.post(module, type, { payload })` for the send; `eventBus.subscribeToAll`
   for a legacy "every host message" handler. Emit real `(module, type)` pairs from the host adapter
@@ -434,6 +435,9 @@ Both were written against this surface and run before this guide claimed they co
   component use `useShenoraEvent`/`createShenoraStore` while unmigrated stores still see the same
   event through the firehose. Tunnelled events are invisible to both, which makes migration
   all-or-nothing per event.
+- **If your shim retries, let it retry on `NO_TRANSPORT` only.** That one says the request never left the page. After
+  `DISCONNECTED` or `TIMEOUT` the handler may have run, or still be running, and a second send does the work twice:
+  read the host's state instead. A reload is the same case, since it does not stop a handler.
 
 > ⚠ **The trap that quietly undoes the error boundary.** Do NOT wrap a caught exception as
 > `throw new ShenoraException(code, message: ex.Message)`. A `ShenoraException`'s message crosses
@@ -444,12 +448,11 @@ Both were written against this surface and run before this guide claimed they co
 
 Three things the adapters lean on that are worth knowing before you write yours:
 
-- **The dispatch surface carries a `CancellationToken`**, and it is the CALLER's lifetime —
-  `WebViewIpcBridge` ties it to its own and cancels on `Dispose`, so a handler still awaiting when the
-  page goes away learns it. Pass it straight into your module's own `ct` parameter. It is *not*
-  per-request client cancellation: a one-way `post` has nobody waiting, so "stop that operation" stays
-  an app-level CANCEL route carrying an `operationId` (see the one-way design). Work you deliberately
-  hand OFF to the background outlives the request — give that its own token.
+- **A route's `CancellationToken` fires for two reasons**: the page stopped this request (`invoke`'s `signal`,
+  `useShenoraInvoke().cancel`, or `useShenoraRequests.actions.cancel(id)`), or the page went away
+  (`WebViewIpcBridge` cancels on `Dispose`). Pass it straight into your module's own `ct` parameter: a route that drops it
+  cannot be stopped, and the page is told it finished. So a CANCEL route and an `operationId` of your own are
+  yours to delete. Work you deliberately hand OFF to the background outlives the request — give that its own token.
 - **`IEventBus.Emit`** is the fire-and-forget twin of `EmitAsync`, for bridging a synchronous
   `Action`-shaped emit callback without discarding a task.
 - **`IpcErrorMapping.ToError`** gives you the kit's exception → wire-error policy where there is no

@@ -8,8 +8,7 @@ namespace Shenora.Tests.Ipc;
 
 /// <summary>
 /// What <c>MobileIpcBridge</c> does that is not the <c>HybridWebView</c>, through the core it hands the control to.
-/// The bridge itself is MAUI source the test project cannot reference, so the event hook, the dispatcher timer and
-/// the handler release stay a device's to prove; these pin the rest, which is most of its behaviour.
+/// The event hook, the dispatcher timer and a control without a native view are <see cref="MobileIpcBridgeTests"/>'.
 /// </summary>
 public class MobileIpcCoreTests
 {
@@ -31,6 +30,7 @@ public class MobileIpcCoreTests
         public Action? Tick;
         public int TimerStops;
         public Exception? SendFailure;
+        public bool ViewGone;
         public MobileIpcCore Core { get; }
 
         public Harness(MobileIpcBridgeOptions? options = null, IMessageDispatcher? dispatcher = null)
@@ -40,7 +40,7 @@ public class MobileIpcCoreTests
             Core = new MobileIpcCore(
                 options ?? new MobileIpcBridgeOptions { Dispatcher = dispatch, EventBus = Bus, Log = AppCallback.Logger(Lines.Add) },
                 Ui,
-                json => { if (SendFailure is { } failure) throw failure; Sent.Add(json); },
+                json => { if (SendFailure is { } failure) throw failure; if (ViewGone) return false; Sent.Add(json); return true; },
                 (_, tick) => { Tick = tick; return () => TimerStops++; });
         }
 
@@ -158,6 +158,43 @@ public class MobileIpcCoreTests
         h.Tick!();
 
         Assert.Contains(h.Lines, line => line.Contains("SendRawMessage failed", StringComparison.Ordinal));
+
+        // The page folds events into state, so the batch it was not given is one it has to hear about.
+        h.SendFailure = null;
+        h.Core.SendNotification("APP", "NEXT", null, null);
+        h.Tick!();
+        Assert.Contains("\"dropped\":1", Assert.Single(h.Sent));
+    }
+
+    [Fact]
+    public async Task A_batch_with_no_view_to_go_to_counts_as_unsent_and_the_next_one_says_so()
+    {
+        using var h = new Harness();
+        h.Core.Start();
+        await h.Core.HandleMessageAsync(Ready());
+        h.Sent.Clear();
+
+        h.ViewGone = true;
+        h.Core.SendNotification("APP", "TICK", null, null);
+        h.Tick!();
+        Assert.Equal((0L, 1L), (h.Core.NotificationReport.Delivered, h.Core.NotificationReport.Unsent));
+
+        h.ViewGone = false;
+        h.Core.SendNotification("APP", "NEXT", null, null);
+        h.Tick!();
+        Assert.Contains("\"dropped\":1", Assert.Single(h.Sent));
+    }
+
+    [Fact]
+    public void A_message_the_UI_thread_refuses_is_logged_and_not_thrown_at_the_platform()
+    {
+        using var h = new Harness();
+        h.Ui.Target = UiTargetState.Gone;
+
+        h.Core.Receive(Json("APP", "PING"));
+
+        Assert.Empty(h.Sent);
+        Assert.Contains(h.Lines, line => line.Contains("dropped", StringComparison.Ordinal));
     }
 
     [Fact]

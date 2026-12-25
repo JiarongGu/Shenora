@@ -13,14 +13,14 @@ namespace Shenora.Mobile;
 /// here is what only this platform can do — read a message off <c>RawMessageReceived</c>, write one with
 /// <c>SendRawMessage</c>, and tick a dispatcher timer.
 /// <para>
-/// Everything that is not the control itself lives in <c>MobileIpcCore</c>, which a test compiles; this class is
-/// the wiring to the <c>HybridWebView</c>, proven on a device.
+/// A request runs on the UI thread, as on every shell, whichever thread the platform delivered it on.
 /// </para>
 /// <para>
-/// ⚠ <b>The ready gate never CLOSES on a document change.</b> <c>HybridWebView</c> surfaces no
-/// document-lifecycle event to close it on, where WebView2 has <c>ContentLoading</c>. Bounded rather than
-/// silent: a reloaded page re-handshakes (<see cref="NotificationPump.Open"/> is idempotent), and the window
-/// where a flush could reach a page that is going away is the one WebView2 documents too.
+/// ⚠ <b>The ready gate closes when the control loses its native view, never on a reload inside one.</b> A new view
+/// loads its own document, so that one is certain; for a reload <c>HybridWebView</c> surfaces no document-lifecycle
+/// event, where WebView2 has <c>ContentLoading</c>. Bounded rather than silent: a reloaded page re-handshakes
+/// (<see cref="NotificationPump.Open"/> is idempotent), but what is pushed between the old document and that
+/// handshake reaches nobody. A page that keeps state from events reads it again as it loads.
 /// </para>
 /// </summary>
 public sealed class MobileIpcBridge : IDisposable
@@ -45,7 +45,7 @@ public sealed class MobileIpcBridge : IDisposable
 
         _core = new MobileIpcCore(options,
             new MobileUiDispatcher(webView.Dispatcher, ex => Log(() => "[Shenora.Mobile] Posted UI work failed", ex)),
-            webView.SendRawMessage,
+            SendToPage,
             StartTimer);
     }
 
@@ -69,6 +69,7 @@ public sealed class MobileIpcBridge : IDisposable
         _attached = true;
 
         _webView.RawMessageReceived += OnRawMessageReceived;
+        _webView.HandlerChanged += OnHandlerChanged;
 
         Log(() => "[Shenora.Mobile] IPC bridge attached");
     }
@@ -91,9 +92,20 @@ public sealed class MobileIpcBridge : IDisposable
     public void SendNotification(string module, string type, object? payload = null, string? scope = null) =>
         _core.SendNotification(module, type, payload, scope);
 
-    // Fire and forget is safe: the core's handler never throws, which an async void event handler would need.
-    private void OnRawMessageReceived(object? sender, HybridWebViewRawMessageReceivedEventArgs e) =>
-        _ = _core.HandleMessageAsync(e.Message);
+    // ⚠ On Android this is the web view's JavaBridge thread, with the page's script waiting: hand it over and return.
+    private void OnRawMessageReceived(object? sender, HybridWebViewRawMessageReceivedEventArgs e) => _core.Receive(e.Message);
+
+    // The page lived in the view that is gone. The next view loads it again, and that page has its own handshake to make.
+    private void OnHandlerChanged(object? sender, EventArgs e) =>
+        _core.ResetClientReady(_webView.Handler is null ? "the web view is gone" : "a new web view is loading the page");
+
+    // Asked first, because MAUI's SendRawMessage does nothing at all without a native view, and says nothing either.
+    private bool SendToPage(string json)
+    {
+        if (_webView.Handler is null) return false;
+        _webView.SendRawMessage(json);
+        return true;
+    }
 
     private void Log(Func<string> message, Exception? failure = null) => AppCallback.Log(_log, message, exception: failure);
 
@@ -110,7 +122,11 @@ public sealed class MobileIpcBridge : IDisposable
 
         if (_attached)
         {
-            try { _webView.RawMessageReceived -= OnRawMessageReceived; }
+            try
+            {
+                _webView.RawMessageReceived -= OnRawMessageReceived;
+                _webView.HandlerChanged -= OnHandlerChanged;
+            }
             catch (Exception ex) { Log(() => "[Shenora.Mobile] Bridge dispose: could not detach the message handler", ex); }
         }
 

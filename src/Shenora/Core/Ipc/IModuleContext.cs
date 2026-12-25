@@ -15,7 +15,8 @@ public interface IModuleContext
     /// </summary>
     string Module { get; }
 
-    /// <summary>The facade's logger (never null — <see cref="Microsoft.Extensions.Logging.Abstractions.NullLogger"/> when unconfigured).</summary>
+    /// <summary>The module's own logger, or its dispatcher's when it was given none, where an app's registered logging
+    /// arrives. Never null.</summary>
     ILogger Logger { get; }
 
     /// <summary>

@@ -36,9 +36,28 @@ at the first list and missed five more breaking changes.
   `WindowsHostOptions.ColorScheme` and `ChromiumHostOptions.ColorScheme` hold the `ColorScheme` enum that seeds it, so one
   name meant two types across the options. Rename the property where `WebViewHostOptions` is built; the value passed is
   unchanged.
+- **A request in flight when its bridge is disposed or replaced rejects with `DISCONNECTED`, not `NO_TRANSPORT`**, and so does
+  one whose post failed on the way on the Chromium shell. `NO_TRANSPORT` now always means the request was never sent;
+  `DISCONNECTED` means it was, and may have run. Handle the new code where an app retries on `NO_TRANSPORT`: such a retry ran the
+  work twice where the bridge had been replaced meanwhile, so on `DISCONNECTED` read the host's state instead of sending again. A transport whose `post`
+  throws rejects with `NO_TRANSPORT` too, where the raw error used to come through.
 
 ### Added
 
+- **`useShenoraInvoke(module, type)`: one slow request with progress, a stop button and an honest ending.** It returns
+  `{ state, progress, detail, data, error, run, cancel }`. A stop that was asked for is `stopping` until the host answers, and
+  then `cancelled`, `completed` (it finished first) or `failed`. No time limit unless `timeoutMs` sets one. Another `module`, `type` or
+  `scope` starts it `idle`. Both desktop samples' pages show it (`StopPanel.tsx`, over `SLOW_WORK` in the portable logic).
+- **`invoke` follows a request to its end**, and `BaseModuleService.send` and a store's `invoke` take the same options.
+  `signal` rejects with `OPERATION_CANCELLED` at once and cancels the handler, which sees it on its `CancellationToken`;
+  `onProgress` gets this request's snapshots, read again from the host when some were lost; `onLateResponse` is told once
+  how a request that was aborted or timed out really ended. `requestsModule` on the bridge names a renamed host module.
+- **A page is told when the host lost notifications.** A batch carries `dropped` when the queue overflowed, a payload
+  could not be written, or an earlier batch could not be sent; a store with a `snapshot` reloads it, and
+  `eventBus.subscribeToLoss` is there for state of your own. A base of your own gets the last case from
+  `NotificationPump.Flush(send)`, which replaces a `TryDrainBatch` and a send; `NotificationPumpReport.Unsent` counts it.
+- **`store.refresh()`** asks for the snapshot again, for instance after a long absence, and `useShenoraQuery` takes
+  `timeoutMs`.
 - **A Linux Chromium app can have a startup screen without the update launcher** (`<ShenoraChromiumStartupScreen>`, D103, the Windows
   option's own properties). The build lays the kit's starter out as `<App>` with the screen stamped on the end of its file, and the apphost as
   `<App>.App` beside it (in `lib/` with `ShenoraChromiumPublishFolders`): it draws the update launcher's X11 screen, starts the app with
@@ -211,6 +230,36 @@ at the first list and missed five more breaking changes.
   differs from the system's, the buttons change size as the page reports (D104).
 
 ### Fixed
+
+- **What a route throws is in the host's log when its module was given no logger.** `ModuleBase` caught the exception and wrote
+  it to the logger passed to its constructor, and to nowhere without one, whatever logging the app had registered: the page had
+  `UNKNOWN_ERROR` and a type name, and nobody had the message. Such a module now writes to its dispatcher's logger, and so does its
+  `IModuleContext.Logger`. ⚠ An app with logging registered sees lines it did not before. Pass `NullLogger.Instance` to keep a
+  module silent.
+- **`useShenoraQuery` cancels a fetch nobody waits for** (unmounted, disabled, refetched, or its inputs changed). The host
+  used to run each one to its end. ⚠ A query whose handler must finish regardless belongs in `invoke` or `post`.
+- **`useShenoraQuery` no longer shows one input's data for another.** With another payload, module, type or scope the old `data`
+  stayed until the new answer, and for good when that fetch failed: one record's data under another's title. It now starts at
+  `data: undefined, loading: true` in the same render. ⚠ A component that took `data` for set once it had loaded has to handle
+  `undefined` when its inputs change. A `refetch` keeps the data, as before.
+- **`useMediaTransport` drops a command's answer once a later command was sent**, where a slow one put the older state back.
+- **`useMediaPlayer` no longer reports a play its host interrupted as a failure.** Another track, a pause or an unload while
+  the element was still starting made the browser reject that `play()` with `AbortError`, and the host heard `Failed` for
+  the track it had just opened.
+- **A store whose first snapshot failed stayed empty for as long as it was mounted.** It asks again after 1, 3, 10 and 30 s,
+  unless the host refused the request itself.
+- **A request dispatched again inside its own dispatch could no longer be cancelled** once the inner one ended.
+  Both are now one tracked request.
+- **On Android, a handler runs on the UI thread, as it does on every other shell.** MAUI delivers a page's message on the web view's
+  own thread and holds the page's script until it is taken, and the bridge ran the handler right there: its first segment off the
+  UI thread, the rest on the thread pool, the page frozen meanwhile. ⚠ A handler that does slow synchronous work now holds the
+  window instead: move it off with `Task.Run`.
+- **The mobile bridge no longer pushes events at a page that is not there.** MAUI drops a message with no native view and says
+  nothing, and the bridge counted it as delivered. Its gate now closes when the view goes and opens at the next page's
+  handshake, so what is emitted in between arrives; a batch that still has no view to go to is in `NotificationReport.Unsent`.
+- **The mobile bridge no longer writes an answer to a page already gone.**
+- **What a handler throws from its own cancellation callback is logged.** The request tracker had no logger unless
+  `IpcRequestTrackerOptions.Log` was set; it takes the application's now.
 
 - **An exception raised on a secondary window's thread ended the app, or raised WinForms' own dialog, with no record.**
   `Application.ThreadException` is per thread, so the handler `WinFormsBootstrap.Initialize` adds covered only the main

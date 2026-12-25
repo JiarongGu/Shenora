@@ -20,6 +20,7 @@ import type {
   WindowThemeColors,
   DropZoneFileDrop,
   InvokeOptions,
+  LateResponse,
   ClipboardContent,
   ClipboardHandle,
   DevEventEntry,
@@ -58,6 +59,8 @@ import type {
   PostOptions,
   ShenoraBridgeOptions,
   ShenoraQueryResult,
+  ShenoraInvokeResult,
+  ShenoraInvokeState,
   ShellInfo,
   SubscribeOptions,
   ShenoraStore,
@@ -157,6 +160,7 @@ const EXPECTED_EXPORTS = [
   'useShellInfo',
   'useShenora',
   'useShenoraEvent',
+  'useShenoraInvoke',
   'useShenoraQuery',
   'useShenoraRequests',
   'useWindowMaximized',
@@ -178,7 +182,7 @@ const EXPECTED_EXPORTS = [
  */
 type ExportedTypeSurface = [
   EventMessage, IpcError, IpcNotification, IpcNotificationBatch, IpcRequest, IpcResponse,
-  CaptionButtonKind, CaptionButtonRect, CaptionButtonState, CaptionButtonColors, WindowThemeColors, DropZoneFileDrop, InvokeOptions,
+  CaptionButtonKind, CaptionButtonRect, CaptionButtonState, CaptionButtonColors, WindowThemeColors, DropZoneFileDrop, InvokeOptions, LateResponse,
   ClipboardContent, ClipboardHandle,
   BackNavigationEvent, BackNavigationResult, BackNavigationHandle,
   AppLifecycleReport, AppLifecycleHandlers,
@@ -186,7 +190,7 @@ type ExportedTypeSurface = [
   OpenFileOptions, OpenFolderOptions, SaveFileOptions,
   IpcRequestStatus, IpcLabel, IpcProgress, IpcRequestState,
   RequestsActions, RequestsState, RequestsStoreOptions,
-  PostFailure, PostOptions, ShellInfo, ShenoraBridgeOptions, ShenoraQueryResult<unknown>, SubscribeOptions,
+  PostFailure, PostOptions, ShellInfo, ShenoraBridgeOptions, ShenoraQueryResult<unknown>, ShenoraInvokeResult<unknown, void>, ShenoraInvokeState, SubscribeOptions,
   ShenoraStore<unknown, unknown>, ShenoraStoreIo, ShenoraStoreOptions<unknown, unknown>,
   ShenoraStoreSnapshot<unknown>, ShenoraTransport, UseDropZoneOptions, WindowResizeEdge,
   // ⚠ These fourteen had drifted out — every one arrived after the pin was written, and the pin was

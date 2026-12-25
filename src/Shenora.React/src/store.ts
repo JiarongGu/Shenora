@@ -1,16 +1,17 @@
 import { useCallback, useDebugValue, useRef, useSyncExternalStore } from 'react';
-import { getBridge, type ShenoraBridge, type PostOptions } from './bridge.js';
+import { getBridge, type InvokeOptions, type PostOptions, type ShenoraBridge } from './bridge.js';
+import { ShenoraError } from './errors.js';
 import { eventBus as defaultEventBus, type ShenoraEventBus } from './eventBus.js';
-import type { EventMessage } from './types.js';
+import { IpcErrorCodes, type EventMessage } from './types.js';
 
 /** The IPC handles + local-state seam a store's `actions` are built over. */
 export interface ShenoraStoreIo<TState = unknown> {
   /** Fire-and-forget send to this store's module. Returns the request id. */
   post: <TPayload = unknown>(type: string, options?: PostOptions<TPayload>) => string;
-  /** Correlated request to this store's module — for calls that are quick AND UI-thread-safe. */
+  /** Correlated request to this store's module, for a caller that waits for the answer. */
   invoke: <TData = unknown, TPayload = unknown>(
     type: string,
-    options?: { payload?: TPayload; timeoutMs?: number },
+    options?: InvokeOptions<TPayload, TData>,
   ) => Promise<TData>;
   /** Current state — for an action that needs to compute an OPTIMISTIC update from it. */
   getState: () => TState;
@@ -84,6 +85,18 @@ function equivalent(a: unknown, b: unknown): boolean {
     && Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
 }
 
+/** How long a mounted store waits before asking again for a snapshot that failed; after the last it stops. */
+const SNAPSHOT_RETRY_MS = [1_000, 3_000, 10_000, 30_000] as const;
+
+/** Refusals that asking again cannot change: the request itself is wrong for this host. */
+const PERMANENT_REFUSALS: ReadonlySet<string> = new Set([
+  IpcErrorCodes.noRoute,
+  IpcErrorCodes.scopeRequired,
+  IpcErrorCodes.missingPayloadValue,
+  IpcErrorCodes.invalidPayloadValue,
+  IpcErrorCodes.capabilityNotSupported,
+]);
+
 /** Inputs for {@link createShenoraStore}. */
 export interface ShenoraStoreOptions<TState, TActions> {
   /** State before anything has arrived. */
@@ -126,6 +139,14 @@ export interface ShenoraStore<TState, TActions> {
   subscribe: (listener: () => void) => () => void;
   /** The declared actions. */
   actions: TActions;
+  /**
+   * Ask the host for the snapshot again and fold it in, superseding any still in flight. Resolves when that is over
+   * and never rejects: a failure goes to `onError`. Without a `snapshot` it does nothing.
+   *
+   * A mounted store already does this when the host reports lost notifications. Call it for what the kit cannot see,
+   * such as a long absence reported by `useAppLifecycle`.
+   */
+  refresh: () => Promise<void>;
   /** Test seam: drop state back to `initial` and forget that the snapshot ran. */
   reset: () => void;
 }
@@ -198,16 +219,47 @@ export function createShenoraStore<TState, TActions = Record<string, never>>(
     }
   };
 
+  let attached = false;
+  let failures = 0;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+
+  const stopRetry = (): void => {
+    clearTimeout(retry);
+    retry = undefined;
+  };
+
+  /**
+   * A store that stays mounted has no next attach to retry on, so one early failure (a timeout while the host starts, a
+   * bridge replaced under the request) would leave it empty for the page's life. Bounded, and never in a plain browser.
+   */
+  const scheduleRetry = (error: unknown): void => {
+    if (!attached || !bridge().isAvailable) return;
+    if (error instanceof ShenoraError && PERMANENT_REFUSALS.has(error.code)) return;
+    const delay = SNAPSHOT_RETRY_MS[failures++];
+    if (delay === undefined) return;
+    stopRetry();
+    retry = setTimeout(() => {
+      retry = undefined;
+      loadSnapshot();
+    }, delay);
+  };
+
   const loadSnapshot = (): void => {
     if (!snapshot || snapshotLoaded) return;
-    snapshotLoaded = true; // cleared by a failed request (retried on the next attach) and by detach. Mounts
+    void requestSnapshot(snapshot);
+  };
+
+  const requestSnapshot = (snapshot: ShenoraStoreSnapshot<TState>): Promise<void> => {
+    stopRetry();
+    snapshotLoaded = true; // cleared by a failed request (retried on a timer, or the next attach) and by detach. Mounts
     // in one tick share one attach (subscribe's listener count), and StrictMode's remount its deferred detach.
-    const epoch = snapshotEpoch;
-    bridge()
+    const epoch = ++snapshotEpoch; // a newer request is a fresher answer, so it orphans the one before it
+    return bridge()
       .invoke<unknown>(module, snapshot.type, { payload: snapshot.payload, scope })
       .then(
         (data) => {
           if (epoch !== snapshotEpoch) return; // a previous epoch's answer — the live one owns state
+          failures = 0;
           try {
             setState(snapshot.apply(state, data));
           } catch (error) {
@@ -219,19 +271,33 @@ export function createShenoraStore<TState, TActions = Record<string, never>>(
           // Allow a later retry: a snapshot that failed because the host was not ready yet must not
           // leave the store permanently empty.
           snapshotLoaded = false;
+          scheduleRetry(error);
           report(error, { module, type: snapshot.type });
         },
       );
   };
 
+  const refresh = async (): Promise<void> => {
+    if (!snapshot) return;
+    failures = 0;
+    await requestSnapshot(snapshot);
+  };
+
   const attach = (): void => {
+    attached = true;
+    failures = 0;
+    snapshotLoaded = false; // a refresh() with nobody mounted loaded it, and every event since was missed
     unsubscribes = Object.keys(on).map((type) =>
       bus().subscribe(module, type, (event) => applyEvent(type, event), { scope }),
     );
+    // Deltas are missing and cannot be replayed, so the folded state is wrong until the host says what it is now.
+    if (snapshot) unsubscribes.push(bus().subscribeToLoss(() => void refresh()));
     loadSnapshot();
   };
 
   const detach = (): void => {
+    attached = false;
+    stopRetry();
     for (const off of unsubscribes) off();
     unsubscribes = [];
     // The next mount must RE-LOAD: with no bus subscription live, everything the host emits from here
@@ -312,6 +378,7 @@ export function createShenoraStore<TState, TActions = Record<string, never>>(
   store.getState = getState;
   store.subscribe = subscribe;
   store.actions = options.actions ? options.actions(io) : ({} as TActions);
+  store.refresh = refresh;
   store.reset = (): void => {
     snapshotLoaded = false;
     setState(initial);

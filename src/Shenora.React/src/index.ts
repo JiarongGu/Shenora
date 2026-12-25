@@ -8,6 +8,16 @@ export {
   IpcErrorCodes,
   HANDSHAKE_MODULE,
   HANDSHAKE_TYPE,
+  // The request vocabulary + the default module name, so an app handling or cancelling a request
+  // without `useShenoraRequests` never types the wire literals by hand.
+  IpcRequestStates,
+  IpcRequestEventTypes,
+  IpcRequestRoutes,
+  IpcRequestsModuleName,
+  type IpcRequestState,
+  type IpcRequestStatus,
+  type IpcLabel,
+  type IpcProgress,
   type IpcRequest,
   type IpcResponse,
   type IpcError,
@@ -37,6 +47,7 @@ export {
   configureBridge,
   type ShenoraBridgeOptions,
   type InvokeOptions,
+  type LateResponse,
   type PostOptions,
   type PostFailure,
 } from './bridge.js';
@@ -49,18 +60,8 @@ export {
 } from './store.js';
 export { BaseModuleService } from './moduleService.js';
 export {
-  IpcRequestStates,
-  // The event and route vocabulary + the default module name, so an app handling or cancelling a
-  // request without `useShenoraRequests` never types the wire literals by hand.
-  IpcRequestEventTypes,
-  IpcRequestRoutes,
-  IpcRequestsModuleName,
   createRequestsStore,
   useShenoraRequests,
-  type IpcRequestState,
-  type IpcLabel,
-  type IpcProgress,
-  type IpcRequestStatus,
   type RequestsState,
   type RequestsActions,
   type RequestsStoreOptions,
@@ -92,8 +93,11 @@ export {
   useShenora,
   useShenoraEvent,
   useShenoraQuery,
+  useShenoraInvoke,
   useShellInfo,
   type ShenoraQueryResult,
+  type ShenoraInvokeState,
+  type ShenoraInvokeResult,
 } from './hooks.js';
 // Native dialogs, capability-gated. The client half of the host's SHENORA.DIALOGS module.
 export {
