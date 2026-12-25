@@ -307,7 +307,7 @@ function missingWorkloads() {
   scan(path.join(repo, 'src'));
   if (platforms.size === 0) return [];
 
-  const listed = spawnSync('dotnet', ['workload', 'list'], { encoding: 'utf8' });
+  const listed = spawnSync('dotnet', ['workload', 'list'], { encoding: 'utf8', cwd: repo });   // in the repository: the workloads of ITS SDK (D108)
   // Cannot ask — let the build speak for itself rather than inventing a diagnosis from a failed probe.
   if (listed.status !== 0 || !listed.stdout) return [];
 
@@ -864,6 +864,22 @@ function doctor({ fix = false } = {}) {
     }
   }
 
+  // THE .NET SDK IS THE REPOSITORY'S (D108): named in global.json, held to its major, and handed to every job that sets one up.
+  // `dotnet-version` in a workflow reads like the same thing and is not: it has a version installed, and the newest one used.
+  const sdk = fs.existsSync(path.join(repo, 'global.json')) ? JSON.parse(fs.readFileSync(path.join(repo, 'global.json'), 'utf8')).sdk : undefined;
+  if (!sdk?.version || /major/i.test(sdk.rollForward ?? '')) {
+    fail('global.json does not hold the .NET SDK to one major (sdk.version, and a rollForward that stays inside it), so a build '
+      + 'here is whatever newest SDK the machine has.');
+  }
+  const workflows = path.join(repo, '.github', 'workflows');
+  for (const name of fs.existsSync(workflows) ? fs.readdirSync(workflows) : []) {
+    const steps = fs.readFileSync(path.join(workflows, name), 'utf8').split(/^\s*- /m).filter((one) => /^\s*uses:\s*actions\/setup-dotnet@/m.test(one));
+    if (steps.some((one) => !/^\s*global-json-file:\s*global\.json\s*$/m.test(one) || /^\s*dotnet-version:/m.test(one))) {
+      fail(`.github/workflows/${name} has a setup-dotnet step that does not take the SDK from global.json: give it `
+        + '`global-json-file: global.json` and no `dotnet-version`, which installs a version without having it used.');
+    }
+  }
+
   // 🔴 CLAUDE.md IS THE AGENT'S STARTING PROMPT, NOT A README — it orients a session, and where the
   // project has got to is README.md's job. A version there is auto-loaded into every session as a fact
   // nothing syncs: the consistency check above owns props/npm/README/ARCHITECTURE/LICENSE, and this file
@@ -891,7 +907,8 @@ function doctor({ fix = false } = {}) {
       + (releasing ? ' — tag check skipped, this is the release' : ' and matches the newest tag')
       + `; ${config.packableProjects.length} packable project(s) agree with their csprojs`
       + '; no stray tracked filenames; every scanner roots at its own location'
-      + '; CLAUDE.md names no version');
+      + '; CLAUDE.md names no version'
+      + `; the .NET SDK is global.json's (${sdk.version}, ${sdk.rollForward}) in every workflow`);
   return problems === 0;
 }
 
@@ -1001,6 +1018,8 @@ switch (cmd) {
     let warnings = null;
     let buildOut = '';
     const ok = buildEnv !== null && absent.length === 0
+      // Said, because a log is otherwise silent about it, and on a machine without the one global.json names this is where it stops.
+      && step('the .NET SDK (global.json)', () => run('dotnet', ['--version']))
       && await step('dotnet build', async () => {
         const r = await runTee('dotnet', ['build', config.solution, '-v', 'minimal'], { env: buildEnv });
         buildOut += r.out;

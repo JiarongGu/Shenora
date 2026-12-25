@@ -364,21 +364,22 @@ Check, in order:
   // SDKs (2.1/3.1/5.0 were found on this one) and still have no .NET 10 — and on those, `dotnet
   // workload` is not merely empty, it is NOT A COMMAND (workloads arrived in .NET 6), so probing
   // workloads first reports a confusing parse error instead of the real gap.
+  // The major is global.json's (D108), which is what a build in the clone runs: a newer SDK is not it, and has workloads of its own,
+  // so those are asked for from the clone.
   const sdks = ssh(cfg, 'dotnet --list-sdks 2>/dev/null || true');
   const majors = (sdks.stdout ?? '').split('\n')
     .map((l) => Number(l.trim().split('.')[0]))
     .filter(Number.isFinite);
-  const newest = majors.length ? Math.max(...majors) : 0;
-  const wanted = Number(cfg.tfm.replace(/^net/, '').split('.')[0]) || 10;
-  if (newest >= wanted) {
-    console.log(`  dotnet sdk          ${newest}.x ok`);
-    const wl = ssh(cfg, 'dotnet workload list 2>/dev/null || true');
+  const wanted = Number(JSON.parse(fs.readFileSync(path.join(repo, 'global.json'), 'utf8')).sdk.version.split('.')[0]);
+  if (majors.includes(wanted)) {
+    console.log(`  dotnet sdk          ${wanted}.x ok`);
+    const wl = ssh(cfg, `cd ~/${cfg.work} 2>/dev/null; dotnet workload list 2>/dev/null || true`);
     const text = (wl.stdout ?? '').toLowerCase();
     const hasIos = text.includes('ios');
-    console.log(`  ios workload        ${hasIos ? 'ok' : 'MISSING — run on the Mac: dotnet workload install ios'}`);
+    console.log(`  ios workload        ${hasIos ? 'ok' : 'MISSING — run on the Mac, in the clone: dotnet workload install ios'}`);
     if (!hasIos) missing++;
   } else {
-    console.log(`  dotnet sdk          ${newest ? `${newest}.x — TOO OLD` : 'MISSING'}, need ${wanted}.x for ${cfg.tfm}`);
+    console.log(`  dotnet sdk          ${majors.length ? `only ${[...new Set(majors)].map((one) => `${one}.x`).join(', ')}` : 'MISSING'}, need ${wanted}.x (global.json)`);
     console.log('  ios workload        (cannot check — needs a .NET 6+ SDK for `dotnet workload` to exist)');
     missing++;
   }

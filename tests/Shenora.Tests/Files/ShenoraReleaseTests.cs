@@ -125,8 +125,10 @@ public sealed class ShenoraReleaseTests : IDisposable
 
     private string Release(string version, bool expectSuccess = true, params string[] more)
     {
-        var info = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, WorkingDirectory = _root };
-        foreach (var arg in (string[])["build", "Notes.csproj", "-t:ShenoraRelease", $"-p:Version={version}", "-nologo", "-v:minimal", .. more]) info.ArgumentList.Add(arg);
+        // Run from the test's own folder, not the app's: `dotnet` looks for global.json from where it runs, and outside the repository finds
+        // the newest SDK of the machine.
+        var info = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var arg in (string[])["build", Path.Combine(_root, "Notes.csproj"), "-t:ShenoraRelease", $"-p:Version={version}", "-nologo", "-v:minimal", .. more]) info.ArgumentList.Add(arg);
         using var process = Process.Start(info)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();

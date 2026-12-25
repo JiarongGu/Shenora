@@ -77,7 +77,8 @@ burns no version:
    own assistant rules, ship nothing, and blocked the 0.4.0 release twice while the packages were
    perfect. Everything protecting the artifact still runs (dotnet build + tests, npm build + tests,
    typechecks, `check-sensitive --tree`, `doc-drift` — the README it checks ships in every nupkg —
-   and `doctor`).
+   and `doctor`). It runs on the SDK `global.json` names (D108), as every job here does, and with that SDK's
+   phone workloads, whatever newer .NET the runner's image has; the log says which, ahead of the build.
 2b. **Account for every REMOVAL**: `node devtools/dev.mjs retired-audit <previous tag>` — which public
    types left the shipped surface with no `retired-names.txt` entry. **`verify` cannot answer this**:
    `doc-drift` and `stale-scan` both READ that file, so a name that never reached it is invisible to

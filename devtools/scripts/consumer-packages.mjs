@@ -79,6 +79,8 @@ ${made ? `  <packageSourceMapping><clear/>
 ` : ''}  <fallbackPackageFolders><clear/>${fs.existsSync(machinePackages) && !kept ? `<add key="machine" value="${machinePackages}"/>` : ''}</fallbackPackageFolders>
 </configuration>
 `);
+  // The repository's SDK (D108) for an app that is built outside it too, as on Linux: `dotnet` looks for this file from the folder it runs in.
+  fs.copyFileSync(path.join(repo, 'global.json'), at('global.json'));
   // Of edited sources, and then the packages say so where they name their commit, as `pack` has it.
   const revision = made || uncommitted().length === 0 ? [] : dirtyRevision();
 

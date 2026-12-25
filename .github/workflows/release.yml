@@ -50,6 +50,9 @@ on:
         type: boolean
         default: false
 
+# 🔴 THE .NET SDK IS THE REPOSITORY'S, NAMED IN global.json (D108), and every job that runs `dotnet` hands setup-dotnet that
+# file. `dotnet-version` only sees to it that a version is THERE: `dotnet` then runs the newest SDK of the machine, and a
+# runner image brings its own. The day GitHub's took .NET 11 in, the gate and the phone workloads were .NET 11's.
 permissions:
   contents: write   # push the version-bump commit + tag, create the release
   id-token: write   # OIDC token for NuGet/npm Trusted Publishing (short-lived — no stored secret)
@@ -89,7 +92,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
 
       # The C# half of the update protocol. The conformance harness stages with the REAL implementation
       # rather than a fixture, which is the only reason it proves anything — so this is not scaffolding.
@@ -155,7 +158,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -261,7 +264,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          global-json-file: global.json
 
       # The mobile TFMs need their workloads, and the runner image cannot be assumed to carry the
       # .NET 10 ones — its published list is the 9.0 `maui.*` set plus Visual Studio component groups.
@@ -273,6 +276,7 @@ jobs:
       # stops a release for a reason that has nothing to do with the release. KEEP THIS LIST IN STEP
       # with the mobile TFMs in src/Shenora.Android and src/Shenora.iOS.
       #
+      # They are the SDK's of global.json: `dotnet workload` asks for the newest set of the SDK it runs as, here .NET 10's.
       # Idempotent and quick when the workloads are already present.
       - name: Install the mobile workloads
         run: dotnet workload install maui-android maui-ios

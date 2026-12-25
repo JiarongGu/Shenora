@@ -1,0 +1,8 @@
+{
+  "sdk": {
+    "version": "10.0.100",
+    "rollForward": "latestFeature",
+    "allowPrerelease": false,
+    "errorMessage": "Shenora is built, checked and released with a .NET 10 SDK, whatever else the machine has (global.json, docs/DECISIONS.md D108). Install one beside the others: https://dotnet.microsoft.com/download/dotnet/10.0"
+  }
+}

@@ -166,6 +166,7 @@ docs cite them — so the number is the column to scan.
 | **D105** | AN APP'S RELEASE IS MADE BY A BUILD TARGET OF THE LAUNCHER'S PACKAGE, AND THE STOCK LAUNCHER KNOWS ITS APP BY ITS OWN NAME. |
 | **D106** | A LAUNCH THAT REACHES THE APP ITSELF GOES BACK TO THE LAUNCHER WHEN AN UPDATE WAITS, AND CLOSES NOTHING. |
 | **D107** | A STAGE IS APPLIED ONLY TO THE INSTALL IT FITS, AND ONE THAT FITS NONE IS DROPPED. |
+| **D108** | THE REPOSITORY NAMES THE .NET SDK IT IS BUILT, CHECKED AND RELEASED WITH, IN `global.json`, HELD TO ONE MAJOR. |
 
 <!-- decisions-index:end -->
 
@@ -1586,6 +1587,21 @@ docs cite them — so the number is the column to scan.
     leaves the damaged files out of what counts as installed, and no separate repair.
   - **Rejected for now: going back to the version before when a new one does not start.** The launcher would have to be told that a start went well, and keep a whole
     version beside the app's; an adopter's harvest decides (D15). Until then a release is unpacked over the install.
+
+- **D108 — THE REPOSITORY NAMES THE .NET SDK IT IS BUILT, CHECKED AND RELEASED WITH, IN `global.json`, HELD TO ONE MAJOR.**
+  `dotnet` with no such file runs the newest SDK of the machine, so the kit was built by whatever GitHub's runner image had last taken in: a green tree went
+  red with no change of its own, and the parts a release packs would have been the next major's. Moving to another major is an edit of that file, made and
+  checked like any other.
+  - **In the file, and not in the workflow.** The dev box, WSL, the build Mac and every job of a release read the same one, and `dotnet workload` follows
+    it: the workloads are those of the SDK that asks for them. Rejected: `dotnet-version` in the workflow, which installs a version and does not have it
+    used, and removing the runner's newer SDK, which holds for one job on one image.
+  - **The major is held and the rest floats** (`latestFeature` from `10.0.100`). An exact version would have every machine install that very one, and a
+    security release wait for an edit here. So a release takes the newest 10.0 SDK and workload set of its day: MAUI's floor is a literal for that reason
+    (`src/Directory.Packages.props`), and no workload set is pinned.
+  - ⚠ **The file is looked for from the folder `dotnet` runs in, not from the project's.** What builds outside the repository takes a copy along
+    (the `consumer` apps on Linux) or is started from inside it (the tests that build an app in the temp folder).
+  - **It says nothing of the SDK an adopter has.** An app that targets `net10.0` is built with a .NET 11 SDK too, and what that one adds to a build of its
+    own accord is the app's build's: the kit's layouts leave it alone, and no publish carries it.
 
 ## Anti-goals — deliberately NOT built
 

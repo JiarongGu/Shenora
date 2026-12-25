@@ -74,8 +74,9 @@ Releases are cut by the manual **Release** GitHub workflow — see `docs/RELEASI
 
 ## Machine prerequisites (since `Shenora.Android` joined the solution)
 
-`Shenora.Android` targets `net10.0-android`, so **building this repo at all** now needs two things
-beyond the .NET SDK. That cost was accepted deliberately (owner, 2026-08-02): a package no gate
+The .NET SDK is a **.NET 10** one, whatever newer the machine has (`global.json`, D108), and the workloads below are
+that SDK's: install them from inside the repository. `Shenora.Android` targets `net10.0-android`, so **building this
+repo at all** needs two things beyond it. That cost was accepted deliberately (owner, 2026-08-02): a package no gate
 compiles is the objection this repo raises against any ungated artifact.
 
 | Need | How to get it | If it is missing |
@@ -134,7 +135,7 @@ post-mortems — only the build step differs (that project builds an Xcode proje
 
 | Command | What |
 |---|---|
-| `mac doctor` | is the Mac reachable, and does it have Xcode, a .NET 10 SDK, the `ios` workload and the configured simulator? Reports every gap, not just the first |
+| `mac doctor` | is the Mac reachable, and does it have Xcode, an SDK of `global.json`'s major, the `ios` workload and the configured simulator? Reports every gap, not just the first |
 | `mac setup` | one-time: a bare repo + working clone on the Mac, and a local `mac` git remote |
 | `mac push` | push the branch and reset the Mac's clone to it |
 | `mac build` / `mac run [--no-push]` | build for the simulator; `run` also boots it, installs and launches. `--no-push` builds what `mac put` left in the Mac's clone, with no commit |

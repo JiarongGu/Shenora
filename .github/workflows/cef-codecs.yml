@@ -9,7 +9,7 @@ name: CEF with codecs
 # restored through the package; the first real run is the proof of the order of the steps, so read its log. Chromium is
 # built from source, so it needs a runner that is not GitHub's hosted one: Windows, Visual Studio 2026 (18) with the
 # "Desktop development with C++" workload, **the Windows SDK Chromium's own build/vs_toolchain.py names (10.0.28000.0 for
-# Chromium 154)**, ~200 GB free, 32+ GB RAM, git, python 3 and the .NET SDK on PATH, and GYP_MSVS_OVERRIDE_PATH,
+# Chromium 154)**, ~200 GB free, 32+ GB RAM, git, python 3 and the .NET SDK global.json asks for (D108) on PATH, and GYP_MSVS_OVERRIDE_PATH,
 # vs2026_install and WINDOWSSDKDIR set in the runner's environment. Register one labelled `cef-builder`.
 # Hours per platform, and again at every CEF bump (D81). Only windows64 is built here; the other platforms, and
 # macOS/Linux runners, are added when an adopter needs them.
