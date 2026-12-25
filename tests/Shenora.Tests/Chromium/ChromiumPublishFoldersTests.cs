@@ -18,18 +18,24 @@ public class ChromiumPublishFoldersTests
     // CEF's launchers are real executables, as ChromiumLauncherStampTests' is: the stamp writes resources into one.
     private static readonly string[] Launchers = ["Release/bootstrap.exe", "Release/bootstrapc.exe"];
 
+    // What an SDK of .NET 11 writes beside a Debug build, a net10.0 app's too, for hot reload; this has one of .NET 10 write it.
+    private const string DevFile = "MyApp.App.runtimeconfig.dev.json";
+    private const string WithDevFile = "-p:GenerateRuntimeConfigDevFile=true";
+
     // A real `dotnet publish`, because the SDK decides what it publishes and in what order: a deps file it regenerates
     // (PreserveStoreLayout here; a PackageReference with Publish="false" or a runtime store alike) is an item it adds
-    // after the rest of the list.
+    // after the rest of the list. The build's DevFile is no part of a publish.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void With_the_option_everything_the_SDK_publishes_goes_into_lib(bool regeneratedDeps)
+    [InlineData(null)]
+    [InlineData("-p:PreserveStoreLayout=true")]
+    [InlineData(WithDevFile)]
+    public void With_the_option_everything_the_SDK_publishes_goes_into_lib(string? property)
     {
         var root = NewRoot();
         try
         {
-            var tree = Publish(root, folders: true, regeneratedDeps ? ["-p:PreserveStoreLayout=true"] : []);
+            var tree = Publish(root, folders: true, property is null ? [] : [property]);
+            if (property == WithDevFile) Assert.True(File.Exists(Path.Combine(root, "app", "bin", "Release", "net10.0", "win-x64", DevFile)));
             Assert.Equal(["MyApp.dll", "MyApp.exe", "chrome_elf.dll"], tree.Where(f => !f.Contains('/')));
             Assert.Equal(
                 ["lib/MyApp.App.deps.json", "lib/MyApp.App.dll", "lib/MyApp.App.pdb", "lib/MyApp.App.runtimeconfig.json"],
@@ -44,7 +50,8 @@ public class ChromiumPublishFoldersTests
         var root = NewRoot();
         try
         {
-            var tree = Publish(root, folders: false, []);
+            var tree = Publish(root, folders: false, [WithDevFile]);
+            Assert.DoesNotContain(DevFile, tree);
             Assert.Contains("MyApp.App.dll", tree);
             Assert.Contains("MyApp.App.deps.json", tree);
             Assert.Contains("libcef.dll", tree);
@@ -55,15 +62,19 @@ public class ChromiumPublishFoldersTests
 
     // Publish only: a build is what an IDE and `dotnet run` start. The second row hands the build the publish layout's
     // own property as a global, which the MSBuild task passes on to the layout it enters unless the build overrides it.
+    // DevFile is the SDK's own and stays beside the app, whichever SDK this runs on.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void A_build_stays_flat_with_the_option(bool strayPublishProperty)
+    [InlineData(null)]
+    [InlineData("-p:_ShenoraWindowsPublish=true")]
+    [InlineData(WithDevFile)]
+    public void A_build_stays_flat_with_the_option(string? property)
     {
         var root = NewRoot();
         try
         {
-            var tree = Build(root, folders: true, strayPublishProperty ? ["-p:_ShenoraWindowsPublish=true"] : []);
+            var tree = Build(root, folders: true, property is null ? [] : [property]);
+            if (property == WithDevFile) Assert.Contains(DevFile, tree);
+            tree = [.. tree.Where(f => f != DevFile)];
             Assert.Equal(["MyApp.App.deps.json", "MyApp.App.dll", "MyApp.App.pdb", "MyApp.App.runtimeconfig.json", "MyApp.dll",
                 "MyApp.exe", "chrome_elf.dll", "d3dcompiler_47.dll", "icudtl.dat", "libcef.dll", "resources.pak",
                 "v8_context_snapshot.bin", "vk_swiftshader_icd.json"], tree.Where(f => !f.Contains('/')));

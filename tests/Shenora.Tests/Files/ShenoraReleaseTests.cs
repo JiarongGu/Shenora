@@ -40,9 +40,12 @@ public sealed class ShenoraReleaseTests : IDisposable
 
         // The next release: what the app no longer has is not in it, though the last one was made in the same folder.
         File.Delete(Path.Combine(_root, "content", "dropped later.txt"));
-        Release("1.1.0");
+        // Made with the file a .NET 11 SDK leaves beside a Debug build: the build's, and nothing a user gets.
+        Release("1.1.0", more: ["-p:ShenoraReleaseConfiguration=Debug", "-p:GenerateRuntimeConfigDevFile=true"]);
+        Assert.True(File.Exists(Path.Combine(_root, "bin", "Debug", "net10.0", "Notes.runtimeconfig.dev.json")));
         var second = Manifest(release);
         Assert.Equal("1.1.0", second.Version);
+        Assert.DoesNotContain(second.Files, file => file.Path.EndsWith(".runtimeconfig.dev.json"));
         AssertSpeaksOf(second, Path.Combine(release, "app"));
         var diff = ManifestDiff.Compute(first, second);
         Assert.Equal(["content/dropped later.txt"], diff.Removed);
