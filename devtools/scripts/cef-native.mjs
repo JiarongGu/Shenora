@@ -137,13 +137,16 @@ function cmake() {
 }
 
 /**
- * The static nethost for `rid`, at the version of the runtime `dotnet` itself runs on (the one the app will
- * target). The SDK ships host packs for the Windows RIDs; one it lacks is restored into the NuGet cache.
+ * The static nethost for `rid`, at the newest runtime here of the .NET the kit targets, which is never the machine's newest: with
+ * .NET 11 beside it that one went into the shim, and its host pack is one the repository's SDK (global.json, D108) cannot restore.
+ * The SDK ships host packs for the Windows RIDs; one it lacks is restored into the NuGet cache.
  */
 function nethostDir(rid) {
+  const target = /<TargetFramework>net(\d+\.\d+)<\/TargetFramework>/.exec(fs.readFileSync(path.join(repo, 'src', 'Directory.Build.props'), 'utf8'))?.[1];
+  if (!target) fail('src/Directory.Build.props names no <TargetFramework> this can read.');
   const version = run('dotnet', ['--list-runtimes']).stdout.split('\n')
-    .map((l) => /^Microsoft\.NETCore\.App (\d+\.\d+\.\d+) /.exec(l)?.[1]).filter(Boolean).pop();
-  if (!version) fail('no Microsoft.NETCore.App runtime is installed.');
+    .map((l) => /^Microsoft\.NETCore\.App (\d+\.\d+\.\d+) /.exec(l)?.[1]).filter((one) => one?.startsWith(`${target}.`)).pop();
+  if (!version) fail(`no Microsoft.NETCore.App ${target} runtime is installed.`);
   const inPacks = path.join(path.dirname(run('where', ['dotnet']).stdout.split(/\r?\n/)[0]), 'packs',
     `Microsoft.NETCore.App.Host.${rid}`, version, 'runtimes', rid, 'native');
   if (fs.existsSync(path.join(inPacks, 'libnethost.lib'))) return inPacks;
@@ -153,7 +156,7 @@ function nethostDir(rid) {
   fs.writeFileSync(path.join(probe, 'probe.csproj'), `<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net${version.split('.').slice(0, 2).join('.')}</TargetFramework>
+    <TargetFramework>net${target}</TargetFramework>
     <RuntimeIdentifier>${rid}</RuntimeIdentifier>
     <RuntimeFrameworkVersion>${version}</RuntimeFrameworkVersion>
   </PropertyGroup>

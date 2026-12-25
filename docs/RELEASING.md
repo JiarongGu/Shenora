@@ -327,7 +327,7 @@ So (owner, 2026-08-02):
   builds, going stale the moment someone edited the C++ without rebuilding.
 - **The Chromium shim is BUILT BY THE RELEASE too, and never committed.** The `chromium-shim` job downloads
   the CEF builds `cef.json` pins (SHA-1-checked), builds `shenora_chromium_shim.dll` for win-x64 and, cross-
-  compiled, win-arm64 against their headers and the SDK's static nethost; the `chromium-helper-macos` job builds
+  compiled, win-arm64 against their headers and the static nethost of the .NET the kit targets; the `chromium-helper-macos` job builds
   the macOS helper for osx-x64 and osx-arm64 with clang, and `chromium-helper-linux` the Linux helper for linux-x64
   and linux-arm64 with zig, which also builds each Linux RID's starter (C++ over the launcher's X11 code, so the job installs libx11-dev and
   libxrandr-dev first, which `cef-native` hands zig in a folder of their own: given a glibc to build for, it does not look in `/usr/include`,
