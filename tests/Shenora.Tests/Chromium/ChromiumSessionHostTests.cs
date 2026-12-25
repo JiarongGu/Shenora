@@ -95,6 +95,25 @@ public class ChromiumSessionHostTests
         Assert.Equal(new Size(1, 1), ChromiumSessionWindow.FitContent(0, 0, new Size(20, 20)));
     }
 
+    /// <summary>A window closed while it opens is a cancel, and at once: nothing would finish the opening any more, and it
+    /// waited for the whole InitTimeout.</summary>
+    [Fact]
+    public async Task An_opening_whose_window_closes_is_cancelled_at_once()
+    {
+        var opening = new TaskCompletionSource();
+        var closed = new TaskCompletionSource();
+        var opened = SessionCalls.UnlessClosed(opening.Task, closed.Task);
+        Assert.False(opened.IsCompleted);
+
+        closed.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opened.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        // Opened, or refused, it is what the opening said.
+        await SessionCalls.UnlessClosed(Task.CompletedTask, new TaskCompletionSource().Task);
+        await Assert.ThrowsAsync<SessionEndedException>(() =>
+            SessionCalls.UnlessClosed(Task.FromException(new SessionEndedException("died")), new TaskCompletionSource().Task));
+    }
+
     // ── registration ────────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -142,6 +161,20 @@ public class ChromiumSessionHostTests
         Assert.Equal(Normalize(expected), Normalize(value));
 
         static string Normalize(string json) => JsonSerializer.Serialize(JsonDocument.Parse(json).RootElement);
+    }
+
+    /// <summary>What making a browser waits for: a dead renderer answers none of it, and the wait was the whole budget.</summary>
+    [Fact]
+    public async Task A_browser_whose_renderer_dies_as_it_is_made_is_not_waited_for()
+    {
+        var browser = new ChromiumSessionBrowser(new SessionBrowserOptions { ProfileDirectory = "profile" }, () => null, null, new Size(100, 100),
+            new CefUiDispatcher(_ => false, () => false));
+        var ready = Task.WhenAll(browser.Ready, browser.FirstPage);
+        Assert.False(ready.IsCompleted);
+
+        browser.RendererGone(cef_termination_status_t.TS_PROCESS_CRASHED, 1);
+
+        await Assert.ThrowsAsync<SessionEndedException>(() => ready.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]

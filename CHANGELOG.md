@@ -41,9 +41,17 @@ at the first list and missed five more breaking changes.
   `DISCONNECTED` means it was, and may have run. Handle the new code where an app retries on `NO_TRANSPORT`: such a retry ran the
   work twice where the bridge had been replaced meanwhile, so on `DISCONNECTED` read the host's state instead of sending again. A transport whose `post`
   throws rejects with `NO_TRANSPORT` too, where the raw error used to come through.
+- **`SessionController.NavigateAsync` returns a `Task<SessionPageState>`**, where it was a `Task`. Code that awaits it compiles
+  unchanged; an assembly built against the old one needs a rebuild.
 
 ### Added
 
+- **A session's navigation says how far the page got**: `SessionPageState` is `Loaded`, `Failed`, `Interactive`, `Loading` (the server
+  is slow) or `Unresponsive` (the page is there and stuck). **`SessionController.NavigateUntilInteractiveAsync`** comes back as soon as
+  a person can use the page, where one image whose server never answers held `NavigateAsync` for its 30 s. Both engines; an
+  `ISessionBrowser` of your own raises the new `DocumentStarted` for it, and works as before without.
+- **`InteractiveSession.ClearProfileAsync`** waits for a session that has just ended to let its profile go. `ClearProfile`
+  right after one was refused nearly every time.
 - **`useShenoraInvoke(module, type)`: one slow request with progress, a stop button and an honest ending.** It returns
   `{ state, progress, detail, data, error, run, cancel }`. A stop that was asked for is `stopping` until the host answers, and
   then `cancelled`, `completed` (it finished first) or `failed`. No time limit unless `timeoutMs` sets one. Another `module`, `type` or
@@ -270,6 +278,41 @@ at the first list and missed five more breaking changes.
   `UNKNOWN_ERROR` and a type name, and nobody had the message. Such a module now writes to its dispatcher's logger, and so does its
   `IModuleContext.Logger`. ⚠ An app with logging registered sees lines it did not before. Pass `NullLogger.Instance` to keep a
   module silent.
+- **A render or a start whose renderer dies fails at once.** An operation on a `RenderSession` waited out the pool's limits
+  (30 s for a navigation, then 60 s for the next operation) for a renderer that could no longer answer; it now throws the new
+  `SessionEndedException`, on both engines. It is an `InvalidOperationException`, which a refused address throws too, so an app
+  can tell "lease again" from "not this address". A pooled browser that died while nobody had it is no longer leased, and one
+  that died as it was being returned no longer holds its place for the `ResetTimeout` (5 s). In the Chromium shell a session
+  browser whose renderer died while it was being made was waited for the whole `InitTimeout` (25 s).
+- **What a stream's driver waits for ends with the stream.** When the renderer died or the session was disposed, a
+  `StreamingSession.Controller` navigation came back as though it had loaded (in WebView2 only after its 30 s cap), and a script
+  with no token could wait for ever. Each now throws a `SessionEndedException`, once `OnEnded` has run.
+- **An interactive session ends when its browser dies, and when its caller cancels.** Neither shell told it that the renderer
+  had gone. A navigation came back as though it had loaded (in WebView2 after its 30 s cap), a script never came back, and the
+  dead window kept the main window's input until someone closed it. The driver's call now throws a `SessionEndedException`,
+  the window closes, and the result is the new `InteractiveSessionErrorCodes.BrowserGone` (`SESSION_BROWSER_GONE`): run it
+  again. A caller's cancel also closes the window at once, where it stayed up for as long as a driver that ignored its token
+  kept waiting, and a session that ended while its window was opening no longer starts its driver. In the WebView2 shell a
+  person closing the window that early is `SESSION_CANCELLED`, where it was `SESSION_ERROR`. An `ISessionHost` of your own
+  reports a dead browser through the new `SessionWindowDefinition.OnGone`.
+- **WebView2 shell: a silent sign-in and then a visible one on the same profile opens.** The second failed with `SESSION_ERROR`
+  every time while the first's browser process was still exiting; it waits for it now. Two at once still cannot, and the log says
+  which profile and why.
+- **An interactive session can be opened again right after a cancel.** The same `InteractiveSession` answered `SESSION_BUSY` until the
+  cancelled window had gone.
+- **A stuck page no longer holds an interactive session.** A person's X did nothing until pressed twice when the driver was
+  waiting on a script, and now takes 5 s at most. In a window never revealed the session never ended, and every later one was
+  `SESSION_BUSY`: after 30 s the script throws a `TimeoutException`, and the result is the new
+  `InteractiveSessionErrorCodes.Unresponsive` (`SESSION_UNRESPONSIVE`). A page on screen is never timed out.
+- **`SESSION_ERROR` leaves its reason.** It is written to `SessionBrowserOptions.Log`, where nothing was, and is the
+  `InnerException` of what `ThrowIfFailed` throws. A driver that threw after the person closed the window is `SESSION_CANCELLED`, not
+  an error, and a driver's own HTTP timeout is `SESSION_ERROR`, not a cancel.
+- **Chromium shell: an interactive session with an event bus opens.** With `SessionBrowserOptions.Events` set, its window
+  waited out the `InitTimeout` (25 s) and the session ended in `SESSION_ERROR`, every time; so did the pool's development
+  window. A script run before the first navigation is answered too, where it waited for one.
+- **Chromium shell: a page that closes its own off-screen browser ends its session.** `window.close()` closes it for real, and
+  nobody was told: a stream stayed open with its last picture and no `OnEnded`, and a pool leased the closed browser. `OnEnded`
+  now says `RendererFailed` with `BrowserClosed`, and a lease fails as above.
 - **`useShenoraQuery` cancels a fetch nobody waits for** (unmounted, disabled, refetched, or its inputs changed). The host
   used to run each one to its end. ⚠ A query whose handler must finish regardless belongs in `invoke` or `post`.
 - **`useShenoraQuery` no longer shows one input's data for another.** With another payload, module, type or scope the old `data`
@@ -292,6 +335,9 @@ at the first list and missed five more breaking changes.
   nothing, and the bridge counted it as delivered. Its gate now closes when the view goes and opens at the next page's
   handshake, so what is emitted in between arrives; a batch that still has no view to go to is in `NotificationReport.Unsent`.
 - **The mobile bridge no longer writes an answer to a page already gone.**
+- **A `StreamingSession` start cancelled during setup, and a dispose, close their browser when DevTools never answers.** Both
+  waited for a call a dead or stuck renderer leaves open, so the off-screen browser stayed for the life of the app and held
+  its profile. A dispose now waits one second for the screencast to stop.
 - **What a handler throws from its own cancellation callback is logged.** The request tracker had no logger unless
   `IpcRequestTrackerOptions.Log` was set; it takes the application's now.
 

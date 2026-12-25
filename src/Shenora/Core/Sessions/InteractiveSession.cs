@@ -1,4 +1,5 @@
 using System.Drawing;
+using Microsoft.Extensions.Logging;
 using Shenora.Core.Ipc;
 using Shenora.Core.Shell;
 
@@ -18,12 +19,17 @@ public sealed class InteractiveSessionResult
 
     internal static InteractiveSessionResult Ok(string blob) => new() { Success = true, Blob = blob };
 
-    internal static InteractiveSessionResult Fail(string errorCode) => new() { Success = false, ErrorCode = errorCode };
+    internal static InteractiveSessionResult Fail(string errorCode, Exception? cause = null) =>
+        new() { Success = false, ErrorCode = errorCode, Cause = cause };
+
+    // What failed, for this side only: ThrowIfFailed carries it as the inner exception, which never crosses the wire.
+    internal Exception? Cause { get; init; }
 
     /// <summary>
     /// Throw this outcome's failure as a <see cref="ShenoraException"/>: the bridge from
     /// <see cref="InteractiveSessionErrorCodes"/> into the IPC error contract, so a facade route is one call.
-    /// <c>ModuleBase</c> and <c>MessageDispatcher</c> already turn one into the structured wire error. No-op on success.
+    /// <c>ModuleBase</c> and <c>MessageDispatcher</c> already turn one into the structured wire error. Its
+    /// <see cref="Exception.InnerException"/> is what failed, where something threw, and stays host-side. No-op on success.
     /// </summary>
     /// <exception cref="ShenoraException">When <see cref="Success"/> is false.</exception>
     public void ThrowIfFailed()
@@ -31,24 +37,32 @@ public sealed class InteractiveSessionResult
         if (Success) return;
         // A failure with no code should be impossible (every Fail site passes one), but reporting UNKNOWN_ERROR beats
         // throwing a NullReference out of an error path.
-        throw new ShenoraException(ErrorCode ?? IpcErrorCodes.UnknownError);
+        throw new ShenoraException(ErrorCode ?? IpcErrorCodes.UnknownError, innerException: Cause);
     }
 }
 
 /// <summary>Error codes <see cref="InteractiveSession"/> reports (wire-friendly i18n keys, the family shape).</summary>
 public static class InteractiveSessionErrorCodes
 {
-    /// <summary>Another session is already open: interactive sessions serialize.</summary>
+    /// <summary>Another session is already open: interactive sessions serialize. One whose caller cancelled it is waited
+    /// for instead.</summary>
     public const string Busy = "SESSION_BUSY";
 
-    /// <summary>The caller's token tripped, or the user closed before the driver captured.</summary>
+    /// <summary>The caller's token tripped, or the user closed before the driver captured, whatever the driver then threw.</summary>
     public const string Cancelled = "SESSION_CANCELLED";
 
     /// <summary>The driver finished without capturing anything (e.g. the user closed the window).</summary>
     public const string Incomplete = "SESSION_INCOMPLETE";
 
-    /// <summary>The driver (or the window) threw; details stay in the host log.</summary>
+    /// <summary>The driver (or the window) threw; details stay in the host log (<see cref="SessionBrowserOptions.Log"/>).</summary>
     public const string Error = "SESSION_ERROR";
+
+    /// <summary>The page's renderer or the browser itself died, and the window closed with it: run the session again.</summary>
+    public const string BrowserGone = "SESSION_BROWSER_GONE";
+
+    /// <summary>The page, or its server, left a script unanswered for 30 s in a window never shown, which nobody could
+    /// close: run the session again, or show it.</summary>
+    public const string Unresponsive = "SESSION_UNRESPONSIVE";
 
     /// <summary>The shell's UI thread is gone (headless / teardown).</summary>
     public const string Unavailable = "SESSION_UNAVAILABLE";
@@ -131,13 +145,28 @@ public sealed class InteractiveSessionOptions
 public sealed class InteractiveSession
 {
     private readonly InteractiveSessionOptions _options;
-    private int _busy; // 0 idle, 1 a session window is open (they serialize)
+    private Hold? _open;   // the run that has the gate (they serialize); null is idle
+
+    // One run's hold on the gate, until its window is gone.
+    private sealed class Hold
+    {
+        /// <summary>Its caller has been told it is over, so all that is left of it is a window on its way out.</summary>
+        public volatile bool Answered;
+
+        public readonly TaskCompletionSource Gone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    // How long a new run waits for a cancelled one's window to go, which takes a tenth of a second (measured).
+    private static readonly TimeSpan LeavingTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// TEST SEAM: stands in for the window, so the gate ownership around it can be exercised without a real browser.
     /// Null in production.
     /// </summary>
     internal Func<CancellationToken, InteractiveSessionResult>? RunOnUiOverride;
+
+    /// <summary>TEST SEAM: how long the controller waits for a page. Null in production.</summary>
+    internal SessionController.Waits? Waits;
 
     /// <summary>A session gated by <paramref name="options"/>. One window at a time; see the type summary.</summary>
     public InteractiveSession(InteractiveSessionOptions options)
@@ -147,11 +176,12 @@ public sealed class InteractiveSession
     }
 
     /// <summary>True when a session window is currently open.</summary>
-    public bool IsBusy => Volatile.Read(ref _busy) != 0;
+    public bool IsBusy => Volatile.Read(ref _open) is not null;
 
     /// <summary>
     /// Run one interactive session. <paramref name="driver"/> receives the controller and returns the captured blob
-    /// (null = incomplete). The whole session is awaited: desktop callers long-poll it by design.
+    /// (null = incomplete). The whole session is awaited: desktop callers long-poll it by design. Your own cancel answers
+    /// at once, and the next run waits for the cancelled one's window to go.
     /// </summary>
     public async Task<InteractiveSessionResult> RunAsync(
         Func<SessionController, CancellationToken, Task<string?>> driver,
@@ -160,8 +190,16 @@ public sealed class InteractiveSession
         ArgumentNullException.ThrowIfNull(driver);
         var ui = _options.Host.Ui;
         if (ui.State is UiTargetState.Gone) return InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Unavailable);
-        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
-            return InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Busy);
+        var hold = new Hold();
+        while (Interlocked.CompareExchange(ref _open, hold, null) is { } other)
+        {
+            // One whose caller cancelled is over as far as anyone was told: opening again right after it answered BUSY,
+            // every time, for as long as its window took to go.
+            if (!other.Answered) return InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Busy);
+            try { await other.Gone.Task.WaitAsync(LeavingTimeout, cancellationToken).ConfigureAwait(false); }
+            catch (TimeoutException) { return InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Busy); }
+            catch (OperationCanceledException) { return InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Cancelled); }
+        }
 
         var tcs = new TaskCompletionSource<InteractiveSessionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -169,21 +207,27 @@ public sealed class InteractiveSession
         // caller must be answered the moment it cancels: that is what stops a never-run post from hanging it forever.
         // But the gate ALSO opened then, while the window was still on screen: the caller took "cancelled" as
         // "finished", called ClearProfile against a profile the live browser still holds (which throws into a swallow),
-        // and a second RunAsync sailed past the gate to open a SECOND window on the same profile.
+        // and a second RunAsync sailed past the gate to open a SECOND window on the same profile. A second one waits now.
         //
         // So the gate belongs to whoever owns a WINDOW. `owner` says who that is, and only one of the two paths can
         // claim it:
         //   0 = nobody yet · 1 = the UI body is running the window · 2 = cancelled before it started
         var owner = 0;
         void Complete(InteractiveSessionResult result) => tcs.TrySetResult(result);
-        void ReleaseGate() => Interlocked.Exchange(ref _busy, 0);
+        void ReleaseGate()
+        {
+            Interlocked.CompareExchange(ref _open, null, hold);
+            hold.Gone.TrySetResult();
+        }
 
+        // Every path opens the gate, or says it is about to, BEFORE it answers: the caller may run again in the answer.
         using var registration = cancellationToken.Register(() =>
         {
-            Complete(InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Cancelled));
             // Release ONLY if no window ever came up. If the UI body got there first it owns the gate, and it opens it
             // when the window is really gone.
             if (Interlocked.CompareExchange(ref owner, 2, 0) == 0) ReleaseGate();
+            else hold.Answered = true;
+            Complete(InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Cancelled));
         });
         var posted = ui.Queue(async () =>
         {
@@ -201,22 +245,31 @@ public sealed class InteractiveSession
                     ? fake(cancellationToken)
                     : await RunOnUiAsync(driver, cancellationToken).ConfigureAwait(true);
             }
-            catch
+            catch (Exception ex)
             {
                 // Details stay host-side; the wire learns only the code (the error contract).
-                result = InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Error);
+                LogFailure(InteractiveSessionErrorCodes.Error, ex);
+                result = InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Error, ex);
             }
+            ReleaseGate();   // the window is gone
             Complete(result);
-            ReleaseGate();   // the window is gone and the profile is free
         });
         if (!posted)
         {
-            Complete(InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Unavailable));
             // The post never landed, so no window exists and no body will ever run.
             if (Interlocked.CompareExchange(ref owner, 2, 0) == 0) ReleaseGate();
+            Complete(InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Unavailable));
         }
         return await tcs.Task.ConfigureAwait(false);
     }
+
+    // The code is all that crosses the wire, so this is where a failed sign-in can be looked into: it went nowhere.
+    private void LogFailure(string code, Exception cause) => SessionLog.Try(_options.Browser.Log, log =>
+    {
+        if (code is InteractiveSessionErrorCodes.Cancelled)
+            log.LogInformation(cause, "Interactive session: its driver threw after the session was cancelled or its window closed.");
+        else log.LogError(cause, "Interactive session: ended with {Code}.", code);
+    });
 
     /// <summary>
     /// The browser this session actually runs: the app's own options, with the ONE field the session owns overridden.
@@ -229,7 +282,7 @@ public sealed class InteractiveSession
 
     /// <summary>
     /// Runs on the UI thread: opens the window, drives the session inside it, and returns once the window is GONE, so
-    /// the gate opens only when the profile is free.
+    /// the gate opens only when the profile can be opened again.
     /// </summary>
     private async Task<InteractiveSessionResult> RunOnUiAsync(
         Func<SessionController, CancellationToken, Task<string?>> driver,
@@ -256,6 +309,22 @@ public sealed class InteractiveSession
         var outcome = InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Cancelled);
         ISessionWindow? window = null;
         SessionController? controller = null;
+        // Nothing is answered any more: the browser died (the shell says so, on this thread), or the window went below.
+        var over = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var browserGone = false;
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancelling = cancellationToken.Register(() => cancelled.TrySetResult());
+        // What ended the session is named whatever the driver made of it: it meets a dead browser, a stuck page or a close
+        // as its own call's failure, which it may wrap or swallow. A cancel or a person's close that came first is that.
+        InteractiveSessionResult Failed(string code, Exception? cause = null)
+        {
+            if (cancellationToken.IsCancellationRequested || controller?.WindowClosed.IsCancellationRequested == true)
+                code = code is InteractiveSessionErrorCodes.Error ? InteractiveSessionErrorCodes.Cancelled : code;
+            else if (browserGone) code = InteractiveSessionErrorCodes.BrowserGone;
+            else if (cause is not null && SessionController.IsUnresponsive(cause)) code = InteractiveSessionErrorCodes.Unresponsive;
+            if (cause is not null) LogFailure(code, cause);
+            return InteractiveSessionResult.Fail(code, cause);
+        }
         try
         {
             // 🔴 INSIDE the try: the finally holds the ONE unconditional `OnLoading(false)`, and `OnLoading(true)` has
@@ -268,6 +337,7 @@ public sealed class InteractiveSession
                 Options = ComposeBrowserOptions(_options.Browser, _options.RevealImmediately),
                 // One browser, one session: unlike the pool's, this identity never changes.
                 Scope = () => sessionId,
+                OnGone = _ => { browserGone = true; over.TrySetResult(); },
                 Title = _options.Title,
                 ClientSize = _options.ClientSize,
                 MinimumSize = _options.MinimumSize,
@@ -275,14 +345,20 @@ public sealed class InteractiveSession
                 Revealed = _options.RevealImmediately,
             }, cancellationToken).ConfigureAwait(true);
 
+            // Opening takes seconds: a session that ended in them never starts its driver.
+            cancellationToken.ThrowIfCancellationRequested();
+            if (browserGone) throw new SessionEndedException("The interactive session's browser ended while its window opened.");
+
             controller = new SessionController(host.Ui, window.Browser, window, _options.NavigationGuard,
-                _options.OnLoading, sessionId);
+                _options.OnLoading, sessionId, over.Task, Waits);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, controller.WindowClosed);
             var driving = driver(controller, linked.Token);
             // 🔴 THE FLOW ENDS WITH THE WINDOW, whatever the driver is doing. A close that is not held (the app exiting,
             // the OS, a close that is not a person's) takes the window without cancelling WindowClosed, and a driver
             // waiting on the page would otherwise keep this session, and its busy gate, open forever with no window.
-            if (await Task.WhenAny(driving, window.Closed).ConfigureAwait(true) != driving)
+            // With its browser and with the caller's cancel too: the window then has nothing left to show or nobody to
+            // answer, and it holds the app's input for as long as it stays.
+            if (await Task.WhenAny(driving, window.Closed, over.Task, cancelled.Task).ConfigureAwait(true) != driving)
             {
                 linked.Cancel();   // the driver's token says so too, so it can stop
                 _ = driving.ContinueWith(static t => { var observed = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
@@ -291,15 +367,17 @@ public sealed class InteractiveSession
             var blob = await driving.ConfigureAwait(true);
             outcome = !string.IsNullOrEmpty(blob)
                 ? InteractiveSessionResult.Ok(blob)
-                : InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Incomplete);
+                : Failed(InteractiveSessionErrorCodes.Incomplete);
         }
-        catch (OperationCanceledException)
+        // An HttpClient's own timeout is a cancellation too, with the TimeoutException inside: a request the driver made ran
+        // out, and nobody cancelled anything.
+        catch (OperationCanceledException ex) when (ex.InnerException is not TimeoutException)
         {
-            outcome = InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Cancelled);
+            outcome = Failed(InteractiveSessionErrorCodes.Cancelled);
         }
-        catch
+        catch (Exception ex)
         {
-            outcome = InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Error);
+            outcome = Failed(InteractiveSessionErrorCodes.Error, ex);
         }
         finally
         {
@@ -308,6 +386,9 @@ public sealed class InteractiveSession
             // cancel EVERY close including the app's own exit. One throwing app callback once bricked the app that way.
             controller?.Finish();               // allow the real close (a user close was held)
             if (window is not null) AppCallback.Run(window.Close);
+            // After the driver's token, so a call that was given it says cancelled: one that was not still ends, where the
+            // engine answers nothing for a closed browser, or that a navigation loaded.
+            over.TrySetResult();
 
             fallback.Cancel();
 
@@ -317,7 +398,8 @@ public sealed class InteractiveSession
             if (_options.OnLoading is { } done) AppCallback.Run(() => done(false));
         }
 
-        // The gate opens when the window is really gone and the profile with it.
+        // The gate opens when the window is really gone. The engine lets go of the profile's files a moment after; the host
+        // waits for that where it matters, to open the profile again, and ClearProfileAsync does.
         if (window is not null) await window.Closed.ConfigureAwait(true);
         return outcome;
     }
@@ -332,7 +414,8 @@ public sealed class InteractiveSession
     /// a profile still LOCKED by a session window that has not finished closing, and a silent false
     /// there recreates the very incident this method exists to prevent: the app says "signed out", the
     /// cookies survive, and the next session walks straight back in. Returning false means the cookies
-    /// are still on disk — close the window and call again.
+    /// are still on disk — close the window and call again. ⚠ Right after a session has ended this is nearly
+    /// always false, on both engines: <see cref="ClearProfileAsync"/> waits for it.
     /// </para>
     /// </summary>
     /// <param name="profileDirectory">
@@ -376,6 +459,29 @@ public sealed class InteractiveSession
             // path must not become an exception — but it no longer CLAIMS to have cleared anything.
             return !Directory.Exists(full);
         }
+    }
+
+    /// <summary>
+    /// <see cref="ClearProfile"/>, waiting for a session that has just ended: its browser keeps the profile's files for up
+    /// to 2 s after the window has gone (measured), so a wipe right after a sign-in failed was refused. Gives up after
+    /// 10 s, with false: something still has the profile open. ⚠ After a session that was over in a second or two, the
+    /// Chromium shell can put a folder back later, of empty stores with no cookies in it (measured).
+    /// </summary>
+    /// <param name="profileDirectory">The profile to wipe, as for <see cref="ClearProfile"/>.</param>
+    /// <param name="cancellationToken">Stops waiting.</param>
+    /// <returns>True when the tree is gone. ⚠ Check it, as for <see cref="ClearProfile"/>.</returns>
+    /// <exception cref="ArgumentException">As for <see cref="ClearProfile"/>.</exception>
+    public static async Task<bool> ClearProfileAsync(string profileDirectory, CancellationToken cancellationToken = default)
+    {
+        var until = Environment.TickCount64 + (long)LeavingTimeout.TotalMilliseconds;
+        // Off the caller's thread: a profile is thousands of files, and the caller is usually the UI thread, which the
+        // Chromium shell needs to let the profile go.
+        while (!await Task.Run(() => ClearProfile(profileDirectory), cancellationToken).ConfigureAwait(false))
+        {
+            if (Environment.TickCount64 >= until) return false;
+            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+        }
+        return true;
     }
 
     /// <summary>

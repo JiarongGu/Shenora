@@ -192,6 +192,21 @@ serving, or session code (incl. the P5 sessions package) so a refactor doesn't u
   cancellation instead of a handle. Re-check and tear down (`RenderSessionPool.CreateInstanceAsync`,
   `StreamingSession.StartAsync`), reusing the failure path's cleanup so the two can't drift. And pass
   the LINKED token (caller + owner-dispose) into creation, not the caller's alone.
+- **A teardown never waits, unbounded, on the thing it tears down.** A cancelled start and a dispose both awaited a
+  DevTools call before closing the browser, and a dead renderer answers none, which is the usual reason to be there. Race
+  such a call against the cancel, or bound it, and close regardless (`StreamingSession`'s `SetUp` and `DisposeAsync`).
+- **Every wait on a session's page races the session's end, and an answer that arrives with the end is not one.** A gone
+  browser completes nothing, or answers something false: a navigation "loaded" after its cap, a script said `null` in the
+  moment the engine was killed. The end is `SessionBrowserDefinition.OnGone`, and `SessionWindowDefinition.OnGone` for one in
+  a window, which both shells once left null. A shell owes that call for EVERY way a
+  browser goes: CEF's off-screen `window.close()` went unreported. (`RenderSession.RunBoundedAsync`,
+  `SessionController.OnUiAsync`, the reset in `RenderSessionPool`.)
+- **A CEF browser made with no page has no renderer, so nothing answers what a renderer answers**: the DevTools setup, a
+  script. Make one on `about:blank`, wait for that page AND the setup before handing it over, and drop it from the history
+  where a person can step back (`ChromiumSessionBrowser.ForgetFirstPage`). Leaving the setup queued instead looks right and
+  is not: the first page then has no `postMessage`. Probe a session with `Events` set, or none of this shows.
+- **What a session's end touches is ITS session, never "the current one".** `OnEnded` clearing one shared handle let a
+  stopped start that finished late dispose the stream that had replaced it (`StreamModuleTests`).
 - **A health probe must FAIL CLOSED.** `ResetToBlankAsync` swallowed its own timeout and returned
   `true` unconditionally, which made the documented "a failed reset DISCARDS the instance" rule
   reachable only via a throw — an unresponsive renderer recycled forever. A renderer that can't

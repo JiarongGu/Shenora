@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Web.WebView2.Core;
 using Shenora.Core.Events;
@@ -69,6 +71,11 @@ internal static class SessionBrowser
     private const string BackgroundArgs =
         " --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
 
+    // ERROR_INVALID_STATE, WebView2's answer to a second set of arguments on a profile in use; and how long the browser that
+    // has it may take to go. A session that is still open keeps it for good, so this is short of InitTimeout.
+    private const int ProfileHasOtherArguments = unchecked((int)0x8007139F);
+    private static readonly TimeSpan ProfileHandover = TimeSpan.FromSeconds(10);
+
     /// <summary>
     /// Create the profile's environment, attach the core, and harden the settings. Call on the UI thread that owns the
     /// control. Reuses <paramref name="environmentCache"/>'s shared environment when the caller makes SEVERAL browsers on
@@ -89,11 +96,13 @@ internal static class SessionBrowser
     /// </param>
     /// <param name="environmentCache">The group's shared environment, or null for a browser of its own.</param>
     /// <param name="cancellationToken">Abandons the WAIT for initialization, NOT the creation itself; see the body.</param>
+    /// <param name="handover">Abandons the wait for a profile another browser still has, where nothing is being made yet.</param>
     internal static async Task InitializeAsync(WebView2Control web, SessionBrowserOptions options,
                                                Action<CoreWebView2ProcessFailedEventArgs>? onProcessFailed,
                                                Func<string?>? sessionScope,
                                                SessionEnvironmentCache? environmentCache,
-                                               CancellationToken cancellationToken = default)
+                                               CancellationToken cancellationToken = default,
+                                               CancellationToken handover = default)
     {
         ArgumentNullException.ThrowIfNull(web);
         ArgumentNullException.ThrowIfNull(options);
@@ -126,28 +135,49 @@ internal static class SessionBrowser
             CoreWebView2Environment.CreateAsync(null, options.ProfileDirectory, envOptions);
 
         CoreWebView2Environment env;
-        try
+        var asked = Stopwatch.StartNew();
+        BrowserStarts.Began();
+        while (true)
         {
-            // The timeout wraps BOTH steps: a profile-lock stall most often hangs environment creation,
-            // not just the core attach.
-            //
-            // ⚠ WaitAsync abandons the AWAIT, not the creation. Without a cache the next attempt starts a
-            // SECOND CreateAsync against the same locked profile, orphaning another browser process onto
-            // the lock its own error message blames; with one, the retry joins the attempt in flight.
-            //
-            // THE TOKEN GATES THE AWAIT ONLY: with a cache the environment task is SHARED across every
-            // instance the pool is building on that profile, so cancelling the creation for one caller
-            // would break all the others.
-            var creation = environmentCache is null ? CreateEnvironment() : environmentCache.GetOrCreate(CreateEnvironment);
-            env = await creation.WaitAsync(options.InitTimeout, cancellationToken).ConfigureAwait(true);
-            await web.EnsureCoreWebView2Async(env).WaitAsync(options.InitTimeout, cancellationToken).ConfigureAwait(true);
-        }
-        catch (TimeoutException)
-        {
-            throw new TimeoutException(
-                $"Session browser failed to initialize within {options.InitTimeout.TotalSeconds:0}s. " +
-                $"The usual cause is a leftover WebView2 process holding the profile lock " +
-                $"('{options.ProfileDirectory}') — end stray msedgewebview2 processes, or delete the folder.");
+            try
+            {
+                // The timeout wraps BOTH steps: a profile-lock stall most often hangs environment creation,
+                // not just the core attach.
+                //
+                // ⚠ WaitAsync abandons the AWAIT, not the creation. Without a cache the next attempt starts a
+                // SECOND CreateAsync against the same locked profile, orphaning another browser process onto
+                // the lock its own error message blames; with one, the retry joins the attempt in flight.
+                //
+                // THE TOKEN GATES THE AWAIT ONLY: with a cache the environment task is SHARED across every
+                // instance the pool is building on that profile, so cancelling the creation for one caller
+                // would break all the others.
+                var creation = environmentCache is null ? CreateEnvironment() : environmentCache.GetOrCreate(CreateEnvironment);
+                env = await creation.WaitAsync(options.InitTimeout, cancellationToken).ConfigureAwait(true);
+                await web.EnsureCoreWebView2Async(env).WaitAsync(options.InitTimeout, cancellationToken).ConfigureAwait(true);
+                BrowserStarts.Finished();
+                break;
+            }
+            // 🔴 One profile has one browser process, and one set of arguments. The last session's process outlives its window by
+            // up to 2 s, and a session with other arguments is refused until it has gone: a silent refresh and then the
+            // window for the person, on the same profile, failed every time (measured, 6 of 6). So it is asked again.
+            catch (COMException ex) when (ex.HResult == ProfileHasOtherArguments)
+            {
+                if (asked.Elapsed >= ProfileHandover)
+                    throw new InvalidOperationException(
+                        $"The profile '{options.ProfileDirectory}' is open in another session with other browser arguments "
+                        + $"({nameof(SessionBrowserOptions.KeepAliveInBackground)}, {nameof(SessionBrowserOptions.MuteAudio)} or "
+                        + $"{nameof(WebView2SessionBrowserOptions.AdditionalBrowserArguments)}), which WebView2 allows only one set of at a time. "
+                        + "Close that one first, or give the two the same options.", ex);
+                using var either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, handover);
+                await Task.Delay(100, either.Token).ConfigureAwait(true);
+            }
+            catch (TimeoutException)
+            {
+                throw new TimeoutException(
+                    $"Session browser failed to initialize within {options.InitTimeout.TotalSeconds:0}s. " +
+                    $"The usual cause is a leftover WebView2 process holding the profile lock " +
+                    $"('{options.ProfileDirectory}') — end stray msedgewebview2 processes, or delete the folder.");
+            }
         }
 
         var core = web.CoreWebView2;

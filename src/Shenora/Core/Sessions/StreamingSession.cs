@@ -47,7 +47,8 @@ public enum StreamingSessionEndReason
     /// <summary>The app disposed the session: the ordinary path.</summary>
     Disposed,
 
-    /// <summary>The page's RENDERER died (crash, OOM, kill). The stream cannot resume; dispose and start again.</summary>
+    /// <summary>The page's RENDERER died (crash, OOM, kill), or its browser closed itself. The stream cannot resume; dispose
+    /// and start again.</summary>
     RendererFailed,
 }
 
@@ -110,8 +111,10 @@ public sealed class StreamingSessionOptions
     /// </para>
     /// <para>
     /// ⚠ <b>It does NOT hand you the session</b>, because it can fire before one exists: a renderer that dies during
-    /// <c>StartAsync</c> raises this while the object is still being built. Keep your own handle and read it here;
-    /// <c>StartAsync</c> owns the teardown for that window.
+    /// <c>StartAsync</c> raises this while the object is still being built, and <c>StartAsync</c> owns that teardown. Keep
+    /// your own handle and read it here, and note that it ended: a renderer can also die after <c>StartAsync</c> finished
+    /// and before your handle is set, and that session is then yours to dispose. One handle shared by several sessions is
+    /// a trap: the end of an earlier one disposes the one that replaced it.
     /// </para>
     /// </summary>
     public Action<StreamingSessionEnded>? OnEnded { get; init; }
@@ -147,10 +150,12 @@ public sealed class StreamingSession : IAsyncDisposable
     // The shared once-only latch, so DisposeAsync raises OnEnded through the SAME gate the gone callback uses.
     private readonly StreamingSessionOptions _options;
     private readonly StrongBox<int> _endedLatch;
+    private readonly TaskCompletionSource _over;   // set after OnEnded has run, by both ends: what the controller waits for ends
 
     private StreamingSession(ISessionBrowser browser, Channel<StreamingSessionFrame> frames, SessionController controller,
-        StreamingSessionOptions options, StrongBox<int> endedLatch, IDisposable frameSubscription)
+        StreamingSessionOptions options, StrongBox<int> endedLatch, TaskCompletionSource over, IDisposable frameSubscription)
     {
+        _over = over;
         _ui = options.Host.Ui;
         _browser = browser;
         _frames = frames;
@@ -170,7 +175,9 @@ public sealed class StreamingSession : IAsyncDisposable
 
     /// <summary>
     /// The driver primitives over the streamed page: navigate (guarded), script, origin-scoped cookies. A BACKGROUND
-    /// controller, so its window-managing calls (Reveal/FitToBox, hold-close) are inert.
+    /// controller, so its window-managing calls (Reveal/FitToBox, hold-close) are inert. What it waits for ends with the
+    /// session, whichever way that ends: a <see cref="SessionEndedException"/>, after
+    /// <see cref="StreamingSessionOptions.OnEnded"/> has run.
     /// </summary>
     public SessionController Controller { get; }
 
@@ -208,8 +215,10 @@ public sealed class StreamingSession : IAsyncDisposable
             if (tcs.TrySetCanceled(cancellationToken)) frames.Writer.TryComplete();
         });
         // The renderer dying while the session starts. Setup awaits the browser's DevTools calls, which a dead renderer
-        // never answers, so each is raced against this, or StartAsync waited for ever on a session that had ended.
-        var died = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // never answers, so each is raced against this, or StartAsync waited for ever on a session that had ended. Each is
+        // raced against the caller's cancel too: that answers the caller at once, and setup alone still has the browser.
+        // Once started, a dispose sets it as well: the controller's calls end with the session.
+        var over = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var host = options.Host;
         var posted = host.Ui.Queue(async () =>
@@ -238,9 +247,10 @@ public sealed class StreamingSession : IAsyncDisposable
                     // forever for a stream that can never resume.
                     OnGone = report =>
                     {
-                        died.TrySetResult();
                         frames.Writer.TryComplete();
                         SignalEnded(options, ended, new StreamingSessionEnded(StreamingSessionEndReason.RendererFailed, report.Kind));
+                        // Last: a driver whose call fails by this finds that its app has already been told why.
+                        over.TrySetResult();
                     },
                     ViewportSize = new Size(1600, 1100),
                 }, cancellationToken).ConfigureAwait(true);
@@ -268,20 +278,23 @@ public sealed class StreamingSession : IAsyncDisposable
                         }
                         // Observed, not bare-discarded: the catch below covers only the SYNCHRONOUS half, so a call
                         // faulting mid-teardown would otherwise surface as an UnobservedTaskException.
-                        live.CallDevToolsAsync("Page.screencastFrameAck", $"{{\"sessionId\":{sid}}}")
-                            .ContinueWith(static t => { var observed = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                        Observe(live.CallDevToolsAsync("Page.screencastFrameAck", $"{{\"sessionId\":{sid}}}"));
                     }
                     catch { /* one bad frame shouldn't sink the stream */ }
                 });
                 // A BACKGROUND controller (no hold-close, no reveal), so the off-screen browser can never veto app
                 // shutdown.
                 var controller = new SessionController(host.Ui, live, window: null, options.NavigationGuard,
-                    onLoading: null, id: sessionId);
+                    onLoading: null, id: sessionId, over: over.Task);
                 async Task SetUp(string method, string parameters)
                 {
                     var call = live.CallDevToolsAsync(method, parameters);
-                    if (await Task.WhenAny(call, died.Task).ConfigureAwait(true) != call)
-                        throw new InvalidOperationException("The streaming session's renderer ended while the session started.");
+                    if (await Task.WhenAny(call, over.Task, tcs.Task).ConfigureAwait(true) != call)
+                    {
+                        Observe(call);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        throw new SessionEndedException("The streaming session's browser ended while the session started.");
+                    }
                     await call.ConfigureAwait(true);
                 }
                 await SetUp("Page.enable", "{}").ConfigureAwait(true);
@@ -297,10 +310,10 @@ public sealed class StreamingSession : IAsyncDisposable
                 // Past this line the caller owns teardown, so anything cancelled up to here must be torn down here rather
                 // than left running — and so must a renderer that died during setup, which StartAsync owns.
                 if (cancellationToken.IsCancellationRequested) { TearDown(); tcs.TrySetCanceled(cancellationToken); return; }
-                if (died.Task.IsCompleted)
-                    throw new InvalidOperationException("The streaming session's renderer ended while the session started.");
+                if (over.Task.IsCompleted)
+                    throw new SessionEndedException("The streaming session's browser ended while the session started.");
 
-                var session = new StreamingSession(live, frames, controller, options, ended, subscription);
+                var session = new StreamingSession(live, frames, controller, options, ended, over, subscription);
                 // ⚠ A false return means the registration above already cancelled the task, so the caller is gone and
                 // NOBODY OWNS this session: tear it down rather than leak a browser process.
                 if (!tcs.TrySetResult(session)) TearDown();
@@ -404,17 +417,34 @@ public sealed class StreamingSession : IAsyncDisposable
         // Then say WHY, through the shared latch: a dispose racing a renderer crash reports whichever happened first,
         // never both. Before the UI teardown below, which may never run.
         SignalEnded(_options, _endedLatch, new StreamingSessionEnded(StreamingSessionEndReason.Disposed));
+        _over.TrySetResult();         // a driver still waiting on the page: a closed browser never answers it
         Controller.Finish();          // (a background controller doesn't hold closes, but stay symmetric)
         _ui.Post(async () =>
         {
             // Detach before stopping: the handler closes over the channel and the browser, so leaving it attached keeps
             // both reachable from the engine's event plumbing after this session is gone.
             try { _frameSubscription.Dispose(); } catch { }
-            try { await _browser.CallDevToolsAsync("Page.stopScreencast", "{}").ConfigureAwait(true); } catch { }
+            try
+            {
+                // BOUNDED: a dead or stuck renderer may never answer, and that is what a session is most often disposed
+                // for. Waited for without end, it kept the browser open and its profile held.
+                var stopped = _browser.CallDevToolsAsync("Page.stopScreencast", "{}");
+                if (await Task.WhenAny(stopped, Task.Delay(StopScreencastWait)).ConfigureAwait(true) != stopped) Observe(stopped);
+                else await stopped.ConfigureAwait(true);
+            }
+            catch { }
             try { _browser.Close(); } catch { }
         });
         return ValueTask.CompletedTask;
     }
+
+    /// <summary>How long a dispose waits for the screencast to stop before it closes the browser anyway.</summary>
+    private static readonly TimeSpan StopScreencastWait = TimeSpan.FromSeconds(1);
+
+    /// <summary>A call nobody waits for any more: its fault is taken here, or it surfaces as an
+    /// <see cref="TaskScheduler.UnobservedTaskException"/>.</summary>
+    private static void Observe(Task call) =>
+        call.ContinueWith(static t => { var observed = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
 
     /// <summary>Void variant: run a UI-thread body to completion, swallowing failures. The token bounds the WAIT for the
     /// UI thread only; it cannot un-send work already handed to the engine.</summary>

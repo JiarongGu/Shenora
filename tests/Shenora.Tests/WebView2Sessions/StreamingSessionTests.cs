@@ -177,8 +177,111 @@ public class StreamingSessionTests
 
         var finished = await Task.WhenAny(start, Task.Delay(TimeSpan.FromSeconds(10)));
         Assert.Same(start, finished);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => start);
+        await Assert.ThrowsAsync<SessionEndedException>(() => start);
         Assert.True(host.Browser!.IsClosed, "the start left the dead session's browser open");
+    }
+
+    /// <summary>A start cancelled while the browser is being set up closes that browser, though the call it was waiting
+    /// on is never answered: the caller was told at once and has no handle to it.</summary>
+    [Fact]
+    public async Task A_start_cancelled_during_setup_closes_the_browser_its_devtools_never_answered()
+    {
+        using var ui = new TestUiThread();
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var host = new FakeSessionHost(ui)
+        {
+            DevTools = _ => { asked.TrySetResult(); return new TaskCompletionSource<string>().Task; },
+        };
+        using var cts = new CancellationTokenSource();
+        var start = StreamingSession.StartAsync(Over(host), cts.Token);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start.WaitAsync(TimeSpan.FromSeconds(5)));
+        await ClosedAsync(host.Created[0], "the cancelled start left its browser open, holding the profile");
+    }
+
+    /// <summary>Disposed because its renderer died, as <c>OnEnded</c> tells an app to: the last DevTools call goes to that
+    /// renderer, and the browser closes whether or not it is answered.</summary>
+    [Fact]
+    public async Task Disposing_closes_the_browser_though_its_devtools_no_longer_answer()
+    {
+        using var ui = new TestUiThread();
+        var host = new FakeSessionHost(ui);
+        var stream = await StreamingSession.StartAsync(Over(host));
+        host.Created[0].DevTools = _ => new TaskCompletionSource<string>().Task;
+
+        await stream.DisposeAsync();
+
+        await ClosedAsync(host.Created[0], "the disposed session's browser stayed open, holding the profile");
+    }
+
+    /// <summary>A driver waits on the page as its session ends. Neither a dead renderer nor a closed browser need answer: on the
+    /// real engines a navigation came back as though it had loaded, or like a script had nothing to say after 6 s.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task What_the_driver_waits_for_ends_with_the_session(bool died)
+    {
+        using var ui = new TestUiThread();
+        var host = new FakeSessionHost(ui);
+        var reason = new TaskCompletionSource<StreamingSessionEndReason>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stream = await StreamingSession.StartAsync(new StreamingSessionOptions
+        {
+            Host = host,
+            Browser = new SessionBrowserOptions { ProfileDirectory = "unused" },
+            OnEnded = ended => reason.TrySetResult(ended.Reason),
+        });
+        var browser = host.Created[0];
+        browser.CompletesNavigations = false;
+        browser.Script = _ => new TaskCompletionSource<string?>().Task;
+        var navigating = stream.Controller.NavigateAsync("https://example.com/");
+        var reading = stream.Controller.ExecuteScriptAsync("1");
+        await ui.InvokeAsync(() => Task.FromResult(true));
+
+        if (died) browser.Definition!.OnGone!(new SessionProcessReport("RenderProcessExited", "Crashed", 1, Terminal: true));
+        else await stream.DisposeAsync();
+
+        var soon = TimeSpan.FromSeconds(5);
+        await Assert.ThrowsAsync<SessionEndedException>(() => navigating.WaitAsync(soon));
+        Assert.True(reason.Task.IsCompleted, "the driver heard of the end before OnEnded did");
+        await Assert.ThrowsAsync<SessionEndedException>(() => reading.WaitAsync(soon));
+        await Assert.ThrowsAsync<SessionEndedException>(() => stream.Controller.GetCookiesAsync("https://example.com").WaitAsync(soon));
+        await stream.DisposeAsync();
+    }
+
+    /// <summary>As the pool's: what a browser that is gone still says is no answer.</summary>
+    [Fact]
+    public async Task An_answer_from_a_dead_browser_is_not_one()
+    {
+        using var ui = new TestUiThread();
+        var host = new FakeSessionHost(ui);
+        await using var stream = await StreamingSession.StartAsync(new StreamingSessionOptions
+        {
+            Host = host,
+            Browser = new SessionBrowserOptions { ProfileDirectory = "unused" },
+        });
+        var browser = host.Created[0];
+        browser.Script = _ =>
+        {
+            browser.Definition!.OnGone!(new SessionProcessReport("RenderProcessExited", "Crashed", 1, Terminal: true));
+            return Task.FromResult<string?>("null");
+        };
+
+        await Assert.ThrowsAsync<SessionEndedException>(() => ui.InvokeAsync(() => stream.Controller.ExecuteScriptAsync("1")).WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    private static StreamingSessionOptions Over(ISessionHost host) => new()
+    {
+        Host = host,
+        Browser = new SessionBrowserOptions { ProfileDirectory = Path.Combine(AppContext.BaseDirectory, "session-tests", "silent") },
+    };
+
+    private static async Task ClosedAsync(FakeSessionBrowser browser, string otherwise)
+    {
+        for (var i = 0; i < 150 && !browser.IsClosed; i++) await Task.Delay(20);
+        Assert.True(browser.IsClosed, otherwise);
     }
 
     /// <summary>Hands out a browser whose DevTools never answer, and reports its renderer gone a moment later.</summary>

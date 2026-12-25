@@ -338,6 +338,7 @@ interface Shenora.Core.Sessions.ISessionBrowser
   public abstract void Close()
   public abstract void Focus()
   public abstract void Navigate(string url)
+  public virtual event System.Action DocumentStarted
 interface Shenora.Core.Sessions.ISessionBrowserContext : System.IDisposable
 interface Shenora.Core.Sessions.ISessionBrowserHistory
   public abstract bool CanGoBack { get; }
@@ -363,14 +364,17 @@ sealed class Shenora.Core.Sessions.InteractiveSession
   public .ctor(Shenora.Core.Sessions.InteractiveSessionOptions options)
   public System.Threading.Tasks.Task<Shenora.Core.Sessions.InteractiveSessionResult> RunAsync(System.Func<Shenora.Core.Sessions.SessionController, System.Threading.CancellationToken, System.Threading.Tasks.Task<string>> driver, System.Threading.CancellationToken cancellationToken = default)
   public bool IsBusy { get; }
+  public static System.Threading.Tasks.Task<bool> ClearProfileAsync(string profileDirectory, System.Threading.CancellationToken cancellationToken = default)
   public static bool ClearProfile(string profileDirectory)
   public static string ComposeProfileDirectory(string root, params string[] segments)
 static class Shenora.Core.Sessions.InteractiveSessionErrorCodes
+  public const string BrowserGone = "SESSION_BROWSER_GONE"
   public const string Busy = "SESSION_BUSY"
   public const string Cancelled = "SESSION_CANCELLED"
   public const string Error = "SESSION_ERROR"
   public const string Incomplete = "SESSION_INCOMPLETE"
   public const string Unavailable = "SESSION_UNAVAILABLE"
+  public const string Unresponsive = "SESSION_UNRESPONSIVE"
 sealed class Shenora.Core.Sessions.InteractiveSessionOptions
   public System.Action<bool>? OnLoading { get; init; }
   public System.Drawing.Color? BackColor { get; init; }
@@ -471,7 +475,8 @@ sealed class Shenora.Core.Sessions.SessionCertificateRequest : System.IEquatable
   public void Deconstruct(out string Host, out int Port, out System.Collections.Generic.IReadOnlyList<string> Subjects)
 sealed class Shenora.Core.Sessions.SessionController
   public System.Threading.CancellationToken WindowClosed { get; }
-  public System.Threading.Tasks.Task NavigateAsync(string url, System.Threading.CancellationToken cancellationToken = default)
+  public System.Threading.Tasks.Task<Shenora.Core.Sessions.SessionPageState> NavigateAsync(string url, System.Threading.CancellationToken cancellationToken = default)
+  public System.Threading.Tasks.Task<Shenora.Core.Sessions.SessionPageState> NavigateUntilInteractiveAsync(string url, System.Threading.CancellationToken cancellationToken = default)
   public System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Shenora.Core.Sessions.SessionCookie>> GetCookiesAsync(string origin, System.Threading.CancellationToken cancellationToken = default)
   public System.Threading.Tasks.Task<string> ExecuteScriptAsync(string javaScript, System.Threading.CancellationToken cancellationToken = default)
   public string Id { get; }
@@ -492,6 +497,8 @@ sealed class Shenora.Core.Sessions.SessionCookie : System.IEquatable<Shenora.Cor
   public string Path { get; init; }
   public string Value { get; init; }
   public void Deconstruct(out string Name, out string Value, out string Domain, out string Path)
+sealed class Shenora.Core.Sessions.SessionEndedException : System.InvalidOperationException
+  public .ctor(string message)
 static class Shenora.Core.Sessions.SessionEvents
   public const string DomContentLoaded = "DOM_CONTENT_LOADED"
   public const string DownloadStarting = "DOWNLOAD_STARTING"
@@ -547,6 +554,13 @@ sealed class Shenora.Core.Sessions.SessionNavigationResult : System.IEquatable<S
   public string Status { get; init; }
   public string Uri { get; init; }
   public void Deconstruct(out string Uri, out bool Success, out string Status)
+enum Shenora.Core.Sessions.SessionPageState (int)
+  public const Shenora.Core.Sessions.SessionPageState Failed = 1
+  public const Shenora.Core.Sessions.SessionPageState Interactive = 2
+  public const Shenora.Core.Sessions.SessionPageState Loaded = 0
+  public const Shenora.Core.Sessions.SessionPageState Loading = 3
+  public const Shenora.Core.Sessions.SessionPageState Unresponsive = 4
+  public int value__
 sealed class Shenora.Core.Sessions.SessionPermissionRequest : System.IEquatable<Shenora.Core.Sessions.SessionPermissionRequest>
   public .ctor(string Kind, string Uri, bool UserInitiated)
   public Shenora.Core.Sessions.SessionPermissionRequest <Clone>$()
@@ -713,6 +727,7 @@ sealed class Shenora.Core.Sessions.SessionWheelInput : Shenora.Core.Sessions.Ses
   public virtual Shenora.Core.Sessions.SessionWheelInput <Clone>$()
   public void Deconstruct(out double X, out double Y, out double DeltaY)
 sealed class Shenora.Core.Sessions.SessionWindowDefinition
+  public System.Action<Shenora.Core.Sessions.SessionProcessReport>? OnGone { get; init; }
   public System.Drawing.Color? BackColor { get; init; }
   public System.Drawing.Size ClientSize { get; init; }
   public System.Drawing.Size MinimumSize { get; init; }

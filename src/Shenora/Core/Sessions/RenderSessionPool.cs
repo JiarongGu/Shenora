@@ -142,11 +142,24 @@ public sealed class RenderSessionPool : IDisposable
         internal string? ApprovedOrigin { get; set; }   // host + port; see RenderSession.NavigateAsync
 
         /// <summary>
-        /// Set when this instance's renderer died, or an operation on it was abandoned. ⚠ Its browser object survives a
+        /// Set when this instance's browser is gone, or an operation on it was abandoned. ⚠ Its browser object survives a
         /// crash, so nothing else marks it unusable and it would be reset, re-pooled and re-leased forever;
         /// <see cref="Return"/> discards a poisoned instance instead.
         /// </summary>
         internal bool Poisoned { get; set; }
+
+        private readonly TaskCompletionSource _died = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Completes when the renderer died, or the browser closed itself: nothing it was asked is answered any more,
+        /// so an operation waits for this too.</summary>
+        internal Task Died => _died.Task;
+
+        /// <summary>The renderer died. Any thread.</summary>
+        internal void RendererDied()
+        {
+            Poisoned = true;
+            _died.TrySetResult();
+        }
 
         /// <summary>
         /// Set when the page was allowed a window (<see cref="SessionBrowserOptions.OnWindowRequest"/>). The reset closes
@@ -173,7 +186,8 @@ public sealed class RenderSessionPool : IDisposable
     /// <summary>
     /// Lease a session (never null). Returns a free instance; else creates one under the cap; else waits for one to be
     /// returned. Cancels cleanly while waiting; a creation failure releases the capacity slot so the pool never leaks a
-    /// permit.
+    /// permit. A browser that ended while it was being made fails this with a <see cref="SessionEndedException"/>, or the
+    /// lease's first operation, as the shell has it: lease again either way.
     /// </summary>
     public async Task<RenderSession> LeaseAsync(CancellationToken cancellationToken = default)
     {
@@ -186,7 +200,14 @@ public sealed class RenderSessionPool : IDisposable
         try
         {
             PoolInstance? instance;
-            lock (_lock) instance = _free.Count > 0 ? _free.Pop() : null;
+            while (true)
+            {
+                lock (_lock) instance = _free.Count > 0 ? _free.Pop() : null;
+                if (instance is not { Poisoned: true } dead) break;
+                // Its renderer died while nobody had it, so no return saw it.
+                lock (_lock) _created--;
+                _options.Host.Ui.Post(() => DiscardInstance(dead));
+            }
             if (instance is null)
             {
                 // The LINKED token, not the caller's: creation takes SECONDS (browser-process spawn + profile attach),
@@ -247,14 +268,15 @@ public sealed class RenderSessionPool : IDisposable
                     OnGone = _ =>
                     {
                         pending.Gone = true;
-                        if (pending.Instance is { } alive) alive.Poisoned = true;
+                        pending.Instance?.RendererDied();
                     },
                     ViewportSize = _options.OffscreenClientSize,
                     VisibleTitle = _options.VisiblePerSession ? $"Render session {n + 1}" : null,
                 }, cancellationToken).ConfigureAwait(true);
 
-                var instance = new PoolInstance(made) { Poisoned = pending.Gone, OpenedWindow = pending.OpenedWindow };
+                var instance = new PoolInstance(made) { OpenedWindow = pending.OpenedWindow };
                 pending.Instance = instance;
+                if (pending.Gone) instance.RendererDied();
                 WireNavigationPolicy(instance);
                 // An off-screen page never saves a file: DOWNLOAD_STARTING still reports it. Left on, a WebView2 pool
                 // browser saved into the user's Downloads folder, while CEF's cancelled it anyway (Alloy's default).
@@ -368,10 +390,10 @@ public sealed class RenderSessionPool : IDisposable
             {
                 // A crashed renderer can never be reset back to a usable state, so don't try: discard it straight away.
                 // Nor a page that opened a window: the reset closes none, and the next lease would inherit it. Read again
-                // after the reset, since a page can open one as the reset navigates it away.
+                // after the reset, since a page can open one as the reset navigates it away; and so can the renderer die.
                 ok = !instance.Poisoned && !instance.OpenedWindow
                      && await (ResetOverride ?? ResetToBlankAsync)(instance).ConfigureAwait(true)
-                     && !instance.OpenedWindow;
+                     && !instance.OpenedWindow && !instance.Poisoned;
             }
             catch
             {
@@ -430,7 +452,10 @@ public sealed class RenderSessionPool : IDisposable
         try
         {
             instance.Browser.Navigate("about:blank");
-            return await AwaitResetNavigationAsync(navDone.Task, _options.ResetTimeout).ConfigureAwait(true);
+            // Raced against the renderer's death, which is never followed by the blank page: this return keeps its place in
+            // the pool until it is over, so the next lease waited out the whole timeout for a browser already gone.
+            return await AwaitResetNavigationAsync(Task.WhenAny(navDone.Task, instance.Died), _options.ResetTimeout).ConfigureAwait(true)
+                   && navDone.Task.IsCompleted;
         }
         finally
         {

@@ -58,6 +58,11 @@ var html = await session.GetHtmlAsync(ct);
   `FormClosed` handler, or before `Application.Run` returns; never a worker thread's container disposal.
 - ⚠ **Returning a lease resets the DOM and JS, NOT the profile.** Cookies, `localStorage` and IndexedDB
   are shared across every lease of one pool, by design. **Separate trust domains need separate pools.**
+- **A browser that ends under a lease fails the operation under way at once** with a `SessionEndedException`, and every
+  later one on that lease: dispose it and lease again. One whose renderer died while it was being made fails `LeaseAsync`
+  or the lease's first operation the same way. The pool discards it, and one that ended between two leases or as it was
+  being returned. The type is an `InvalidOperationException`, which is what a refused address throws, so catch it first:
+  `RenderProbe` in `Shenora.Sample.Logic` tells the page which one it was.
 - An operation that outruns `OpTimeout` (60 s) poisons that instance: it is discarded on return rather
   than re-pooled, because a session that stopped answering will not start.
 - A lease whose page `OnWindowRequest` allowed a window is discarded on return too: the reset would close none, and
@@ -76,7 +81,7 @@ var session = new InteractiveSession(new InteractiveSessionOptions
 
 var result = await session.RunAsync(async (controller, ct) =>
 {
-    await controller.NavigateAsync("https://example.test/login", ct);
+    await controller.NavigateUntilInteractiveAsync("https://example.test/login", ct);
     // …watch, wait, and return whatever you captured. Null means "nothing came of it".
     var cookies = await controller.GetCookiesAsync("https://example.test", ct);
     return Serialize(cookies);
@@ -85,32 +90,67 @@ var result = await session.RunAsync(async (controller, ct) =>
 
 - **One at a time.** A second concurrent `RunAsync` answers `SESSION_BUSY` rather than opening a second
   window, and `result.ThrowIfFailed()` turns any failure into a `ShenoraException` an IPC route can
-  return as-is.
+  return as-is. A run right after you cancelled one opens: it waits for the cancelled window to go.
 - **The user closing the window is a normal ending**, not a fault — the driver gets its final read
-  before the close completes.
+  before the close completes, and the result is what it captured or `SESSION_CANCELLED`, whatever it threw. A script a
+  stuck page leaves unanswered ends that read after 5 s.
+- **A navigation says how far the page got** (`SessionPageState`), and nothing is ended for being slow:
+
+  | It answers | The page is | Then |
+  |---|---|---|
+  | `Loaded` / `Failed` | done, or never came | go on, or offer another try |
+  | `Interactive` | usable; an image or a tracker has not arrived | go on |
+  | `Loading` | still coming: the server is slow | wait, or tell the person |
+  | `Unresponsive` | there, and stuck | reveal it, or navigate again |
+
+  `NavigateAsync` waits for the whole page, 30 s at most. `NavigateUntilInteractiveAsync` comes back as soon as a person
+  can use it: one tracker whose server never answers otherwise costs the full 30 s.
+- ⚠ **A stuck page answers no script.** On screen `ExecuteScriptAsync` waits for as long as the person lets it. In a
+  window never revealed nobody can close it, so the call throws a `TimeoutException` after 30 s: catch it to reveal the window or
+  navigate again, and otherwise the result is `SESSION_UNRESPONSIVE`. `GetCookiesAsync` still answers.
+- **`SESSION_ERROR` is a driver that threw or a browser that would not start, and the reason is in `SessionBrowserOptions.Log`.**
+  It is also the `InnerException` of what `ThrowIfFailed` throws, and never crosses the wire.
+- **A browser that dies ends the session at once**, whatever the driver is doing: its token is cancelled, a call it is
+  waiting on throws a `SessionEndedException`, the window closes, and the result is `SESSION_BROWSER_GONE`. Offer the
+  user another run, which works. Anything the driver had read and not yet returned is gone with it.
+- **Your own cancel closes the window too**, without waiting for the driver. Nothing it returns after that is used.
 - 🔴 **Build the profile path with `InteractiveSession.ComposeProfileDirectory(root, segments)`.** A
   hand-built path is a security bug: Windows silently normalizes `"..."`, `".. ."` and `" . "` to the
   ROOT, and `"acct."`/`"acct "` to the same directory as `"acct"` — so one account's segment can land on
   another's cookie jar. Every obvious blocklist passes those; this method does not.
 - 🔴 **`ClearProfile` RETURNS whether the tree is gone — check it when you are telling a user they
   signed out.** The common failure is a window that has not finished closing still holding the lock, and
-  a silent false there recreates the exact incident the method exists to prevent.
+  a silent false there recreates the exact incident the method exists to prevent. Right after a session ended, use
+  `ClearProfileAsync`: the browser keeps the files for up to 2 s after its window has gone, on both engines.
 
 ## Streaming a page into your own UI
 
 ```csharp
-var stream = await StreamingSession.StartAsync(new StreamingSessionOptions
+StreamingSession? stream = null;   // this session's own handle, never one field shared by all of them
+var over = false;
+stream = await StreamingSession.StartAsync(new StreamingSessionOptions
 {
     Host    = sessionHost,
     Browser = new SessionBrowserOptions { ProfileDirectory = profileDir },
     // 🔴 A dead renderer ends the session with nobody calling stop — dispose it HERE or the
     // off-screen window and its browser process outlive the app, holding the profile lock.
-    OnEnded = ended => { if (ended.Reason is StreamingSessionEndReason.RendererFailed) _ = stream!.DisposeAsync(); },
-});
+    OnEnded = _ => { over = true; stream?.DisposeAsync(); },
+}, ct);
+if (over) await stream.DisposeAsync();   // it died before the handle was set; disposing twice is harmless
 
 await foreach (var frame in stream.Frames.ReadAllAsync(ct)) Show(frame);   // latest-frame-wins
 await stream.DispatchAsync(new SessionPointerInput(SessionPointerAction.Down, fx, fy), ct);   // fx, fy: fractions of the viewport, 0..1
 ```
+
+⚠ **A start takes seconds, and the page can stop it, reload or ask again in them.** Take the place before the first
+`await` and free it on a stop, act on the stream a request names and never on "the current one", and put the stream's
+name on every event so the page can tell an old end from its own. **End the stream when its page goes**, from the host: a
+page's own cleanup does not run on a reload or a crash. That is `CoreWebView2.ContentLoading` on the main window in a
+WebView2 shell, and `ChromiumHostOptions.OnPageEnded` in the Chromium one. `StreamModule` in `Shenora.Sample.Logic` and
+`StreamViewer.tsx` are both halves of that.
+
+What `stream.Controller` is waiting for ends with the stream, whether it died or you disposed it: a
+`SessionEndedException`, after `OnEnded` has run. A start whose browser died throws it too.
 
 ⚠ **`DispatchAsync` is single-consumer: await each call before the next.** Overlapping calls reorder
 press/move/release and transpose typed keys, which reads as a flaky page rather than as your bug.
@@ -224,6 +264,9 @@ only on a session rendering your own pages. Read it before co-browsing anyone el
   the app's own windows only, so a session reaches a server-backed app's loopback pages and not an embedded bundle.
 
 The rest behaves as on WebView2, with small differences:
+- A page's `window.close()` really closes an off-screen browser, whoever opened the page, and that ends the session as a
+  dead renderer does: the pool makes another, and a stream's `OnEnded` says `RendererFailed` with `BrowserClosed`. In
+  WebView2 it is only reported (`WINDOW_CLOSE_REQUESTED`, in both), and the page goes on.
 - A subresource the filter blocks is cancelled rather than answered 403.
 - A permission kind carries WebView2's name for it (`Geolocation`, `Camera`, `ClipboardRead`, …).
 - `MuteAudio` mutes the browser and leaves autoplay to Chromium's own policy.
@@ -244,7 +287,9 @@ same default (`SavesInProfile`). Clear the profile to be asked again.
 ## If init times out
 
 Almost always a leftover `msedgewebview2` process holding the profile lock. End the stray processes or
-delete the folder; the message says so, and names the directory. ⚠ Two sessions one after the other on ONE
-profile with different browser arguments (a silent `InteractiveSession`, which keeps its page alive in the
-background, then a revealed one) can also fail to start while the first's browser process is still exiting (measured:
-the second failed at once on the shared profile and ran on a profile of its own). Give them their own profiles.
+delete the folder; the message says so, and names the directory.
+
+On WebView2 one profile takes one set of browser arguments at a time. A silent `InteractiveSession` and a revealed one
+differ in them, and so do sessions with another `MuteAudio`. One after the other works: the second waits the second or two the
+first's browser process takes to exit. ⚠ Both at once do not: the second fails after 10 s, and the log names the profile.
+A pool on the profile a person signs in to is the usual case; dispose it before the sign-in.

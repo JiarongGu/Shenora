@@ -104,10 +104,12 @@ public class InteractiveSessionTests
         var window = new InteractiveSession(OptionsFor(anchor));
         using var cts = new CancellationTokenSource();
 
-        bool busyWhileOpen = false, secondWasRefused = false;
-        var probed = 0;
+        bool busyWhileOpen = false, secondWaited = false;
+        Task<InteractiveSessionResult>? second = null;
+        int probed = 0, opened = 0;
         window.RunOnUiOverride = _ =>
         {
+            opened++;
             // Once only. Under the defect the probe below starts a REAL second session, whose delegate
             // re-enters here — and an unbounded version of this recurses until the stack gives out.
             if (Interlocked.Exchange(ref probed, 1) == 0)
@@ -117,23 +119,23 @@ public class InteractiveSessionTests
                 cts.Cancel();
                 busyWhileOpen = window.IsBusy;
 
-                // ⚠ Never `.Result` on this. When the gate is correctly HELD, RunAsync refuses
-                // synchronously and the task is already complete; when the defect is present it posts to
-                // the very UI thread we are standing on, so awaiting it here DEADLOCKS — the test would
-                // hang instead of failing, which is the worse outcome by far. Measured: it did.
-                var second = window.RunAsync(NeverDriver);
-                secondWasRefused = second.IsCompleted
-                    && second.Result.ErrorCode == InteractiveSessionErrorCodes.Busy;
+                // ⚠ Never `.Result` on this: it runs on the very UI thread we are standing on, so awaiting it
+                // here DEADLOCKS — the test would hang instead of failing, which is the worse outcome by far.
+                // Measured: it did. It waits for this window; it was refused as BUSY, by a session its
+                // caller had just been told was over.
+                second = window.RunAsync(NeverDriver);
+                secondWaited = !second.IsCompleted;
             }
             return InteractiveSessionResult.Fail(InteractiveSessionErrorCodes.Cancelled);
         };
 
         var run = window.RunAsync(NeverDriver, cts.Token);
-        for (var i = 0; i < 200 && !run.IsCompleted; i++) { Application.DoEvents(); Thread.Sleep(5); }
+        for (var i = 0; i < 200 && !(run.IsCompleted && second?.IsCompleted == true); i++) { Application.DoEvents(); Thread.Sleep(5); }
 
         Assert.Equal(InteractiveSessionErrorCodes.Cancelled, (await run).ErrorCode);  // the caller IS answered…
         Assert.True(busyWhileOpen, "the gate must stay held while the window is up");
-        Assert.True(secondWasRefused, "a second session must not open on the same profile");
+        Assert.True(secondWaited, "a second session must not open on the same profile");
+        Assert.True(opened == 2 && second!.IsCompleted, "the second must open once the first window is gone");
         Assert.False(window.IsBusy);                                       // …and freed once it is gone
     }
 
@@ -152,6 +154,28 @@ public class InteractiveSessionTests
 
         Assert.Equal("captured", (await run).Blob);
         Assert.False(window.IsBusy);
+    }
+
+    /// <summary>Only a cancelled one is waited for: a session still at work refuses a second as before.</summary>
+    [Fact]
+    public async Task A_session_still_at_work_is_BUSY_to_a_second()
+    {
+        using var anchor = new Form { ShowInTaskbar = false };
+        _ = anchor.Handle;
+        var window = new InteractiveSession(OptionsFor(anchor));
+        string? second = null;
+        window.RunOnUiOverride = _ =>
+        {
+            var asked = window.RunAsync(NeverDriver);
+            second = asked.IsCompleted ? asked.Result.ErrorCode : "it waited";
+            return InteractiveSessionResult.Ok("captured");
+        };
+
+        var run = window.RunAsync(NeverDriver);
+        for (var i = 0; i < 200 && !run.IsCompleted; i++) { Application.DoEvents(); Thread.Sleep(5); }
+
+        Assert.True((await run).Success);
+        Assert.Equal(InteractiveSessionErrorCodes.Busy, second);
     }
 
     // ── The browser an interactive session actually runs ──────────────────────────────────────────

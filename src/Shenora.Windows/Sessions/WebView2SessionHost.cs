@@ -80,8 +80,7 @@ public sealed class WebView2SessionHost : ISessionHost
             web = new WebView2Control { Dock = DockStyle.Fill };
             host.Controls.Add(web);
             await SessionBrowser.InitializeAsync(web, definition.Options,
-                onProcessFailed: e => definition.OnGone?.Invoke(new SessionProcessReport(
-                    e.ProcessFailedKind.ToString(), e.Reason.ToString(), e.ExitCode, Terminal: true)),
+                onProcessFailed: Gone(definition.OnGone),
                 sessionScope: definition.Scope,
                 environmentCache: shared?.Environment,
                 cancellationToken: cancellationToken).ConfigureAwait(true);
@@ -142,19 +141,23 @@ public sealed class WebView2SessionHost : ISessionHost
         form.Controls.Add(web);
         var window = new WebView2SessionWindow(form, web, definition.Revealed && !OffscreenWindow.IsParked(form), _mainForm);
         Exception? failure = null;
+        var closed = false;
+        form.FormClosed += (_, _) => closed = true;
 
         form.Shown += async (_, _) =>
         {
             try
             {
                 if (cancellationToken.IsCancellationRequested) { form.Close(); return; }
-                await SessionBrowser.InitializeAsync(web, definition.Options, onProcessFailed: null, sessionScope: definition.Scope,
-                    environmentCache: null).ConfigureAwait(true);
+                await SessionBrowser.InitializeAsync(web, definition.Options, Gone(definition.OnGone), sessionScope: definition.Scope,
+                    environmentCache: null, handover: cancellationToken).ConfigureAwait(true);
                 window.Browser = new WebView2SessionBrowser(web, form, ownsHost: false);
                 opened.TrySetResult(window);
             }
             catch (Exception ex)
             {
+                // Closed while its browser was being made: that breaks the making, and is a close rather than a failure.
+                if (closed) return;
                 failure = ex;
                 form.Close();
             }
@@ -213,6 +216,10 @@ public sealed class WebView2SessionHost : ISessionHost
         return opened.Task;
     }
 
+    // What a session is told of its dead browser, off-screen or in a window: InitializeAsync passes only the terminal kinds.
+    private static Action<CoreWebView2ProcessFailedEventArgs> Gone(Action<SessionProcessReport>? onGone) => e =>
+        onGone?.Invoke(new SessionProcessReport(e.ProcessFailedKind.ToString(), e.Reason.ToString(), e.ExitCode, Terminal: true));
+
     // A pool's browsers: one environment for the profile, one hidden form for all of them.
     private sealed class SharedContext : ISessionBrowserContext
     {
@@ -238,6 +245,7 @@ internal sealed class WebView2SessionBrowser : ISessionBrowser, ISessionBrowserH
     private readonly Form _host;
     private readonly bool _ownsHost;
     private readonly NavigationChain _navigation = new();
+    private readonly HashSet<ulong> _since = [];   // the navigations that began since Navigate was last called
 
     public WebView2SessionBrowser(WebView2Control web, Form host, bool ownsHost)
     {
@@ -266,10 +274,16 @@ internal sealed class WebView2SessionBrowser : ISessionBrowser, ISessionBrowserH
         {
             var address = e.Uri ?? string.Empty;
             started[e.NavigationId] = address;   // a redirect keeps the id and moves the address
+            _since.Add(e.NavigationId);
             _navigation.Started(address);
             if (CancelNavigation is not { } cancel) return;
             try { if (cancel(address)) e.Cancel = true; }
             catch { e.Cancel = true; }
+        };
+        core.ContentLoading += (_, e) =>
+        {
+            // Its own: the page a navigation is replacing can still arrive after Navigate was called.
+            if (!e.IsErrorPage && _since.Contains(e.NavigationId)) DocumentStarted?.Invoke();
         };
         // After SessionBrowser's own publisher, so DOWNLOAD_STARTING is still reported for a download cancelled here.
         core.DownloadStarting += (_, e) =>
@@ -286,6 +300,8 @@ internal sealed class WebView2SessionBrowser : ISessionBrowser, ISessionBrowserH
 
     public event Action<SessionNavigationResult>? NavigationCompleted;
 
+    public event Action? DocumentStarted;
+
     public Func<string, bool>? CancelNavigation { get; set; }
 
     public bool CancelDownloads { get; set; }
@@ -293,6 +309,7 @@ internal sealed class WebView2SessionBrowser : ISessionBrowser, ISessionBrowserH
     public void Navigate(string url)
     {
         _navigation.Requested(url);
+        _since.Clear();
         Core.Navigate(url);
     }
 

@@ -55,8 +55,10 @@ internal sealed unsafe class ChromiumSessionWindow : ISessionWindow
 
     public ISessionBrowser Browser => _browser;
 
-    /// <summary>Completes once the browser exists and is set up: the window can be handed over.</summary>
-    public Task Opened => SessionCalls.After(_created.Task, () => _browser.Ready);
+    /// <summary>Completes once the browser exists and is set up, and its first page has settled: the window can be handed
+    /// over. Cancelled when it closes first.</summary>
+    public Task Opened => SessionCalls.UnlessClosed(
+        SessionCalls.After(_created.Task, () => Task.WhenAll(_browser.Ready, _browser.FirstPage)), _closed.Task);
 
     public Func<bool, bool>? Closing { get; set; }
 
@@ -69,11 +71,18 @@ internal sealed unsafe class ChromiumSessionWindow : ISessionWindow
     {
         var settings = new _cef_browser_settings_t { size = (nuint)sizeof(_cef_browser_settings_t) };
         if (background is { } color) settings.background_color = (uint)color.ToArgb();
-        // No first page, as a WebView2 has none: one loading as the window opens completed after the driver's first
-        // navigation had begun, which took it for its own (measured: the title read empty).
-        var url = default(_cef_string_utf16_t);
-        ((_cef_base_ref_counted_t*)context)->add_ref((_cef_base_ref_counted_t*)context);   // the call consumes one
-        _view = Cef.cef_browser_view_create(_browser.ClientForCef(), &url, &settings, null, context, _viewDelegate.ForCef());
+        // On about:blank, and OPENED only once that has loaded, as every session browser is; then dropped from the history
+        // (ForgetFirstPage). With no page there is no renderer to answer the DevTools setup: a session with an event bus
+        // never opened (measured: the whole InitTimeout, then SESSION_ERROR), and with that setup left queued instead the
+        // first page had no postMessage. Unwaited, its end is taken for the driver's first navigation's.
+        const string blank = "about:blank";
+        _browser.ForgetFirstPage = true;
+        fixed (char* u = blank)
+        {
+            var url = CefStrings.View(u, blank.Length);
+            ((_cef_base_ref_counted_t*)context)->add_ref((_cef_base_ref_counted_t*)context);   // the call consumes one
+            _view = Cef.cef_browser_view_create(_browser.ClientForCef(), &url, &settings, null, context, _viewDelegate.ForCef());
+        }
         _viewDelegate.Release();   // CEF holds its own for as long as it uses it
         if (_view == null)
         {

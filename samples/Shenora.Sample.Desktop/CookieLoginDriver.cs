@@ -146,7 +146,9 @@ public sealed class CookieLoginDriver
         return await DriveAsync(new Hooks
         {
             ReadCookies = controller.GetCookiesAsync,
-            Navigate = controller.NavigateAsync,
+            // Shown once a person can use it, not once its last image is in: one tracker whose server never answers
+            // held the loading overlay, or a silent window's reveal, for the 30 s a navigation may take.
+            Navigate = controller.NavigateUntilInteractiveAsync,
             Reveal = controller.Reveal,
             SetLoading = controller.SetLoading,
             WaitForHint = hint is null ? null : hint.WaitAsync,

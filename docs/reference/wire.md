@@ -285,9 +285,11 @@ The `code` when an interactive session cannot answer.
 | Constant | Value | |
 |---|---|---|
 | `InteractiveSessionErrorCodes.Busy` | `SESSION_BUSY` | Another session is already open: interactive sessions serialize. |
-| `InteractiveSessionErrorCodes.Cancelled` | `SESSION_CANCELLED` | The caller's token tripped, or the user closed before the driver captured. |
+| `InteractiveSessionErrorCodes.Cancelled` | `SESSION_CANCELLED` | The caller's token tripped, or the user closed before the driver captured, whatever the driver then threw. |
 | `InteractiveSessionErrorCodes.Incomplete` | `SESSION_INCOMPLETE` | The driver finished without capturing anything (e.g. |
-| `InteractiveSessionErrorCodes.Error` | `SESSION_ERROR` | The driver (or the window) threw; details stay in the host log. |
+| `InteractiveSessionErrorCodes.Error` | `SESSION_ERROR` | The driver (or the window) threw; details stay in the host log (Log). |
+| `InteractiveSessionErrorCodes.BrowserGone` | `SESSION_BROWSER_GONE` | The page's renderer or the browser itself died, and the window closed with it: run the session again. |
+| `InteractiveSessionErrorCodes.Unresponsive` | `SESSION_UNRESPONSIVE` | The page, or its server, left a script unanswered for 30 s in a window never shown, which nobody could close: run the session again, or show it. |
 | `InteractiveSessionErrorCodes.Unavailable` | `SESSION_UNAVAILABLE` | The shell's UI thread is gone (headless / teardown). |
 
 ## Clipboard media types

@@ -149,7 +149,8 @@ public sealed class RenderSession : IAsyncDisposable
     /// Run <paramref name="work"/> ON THE UI THREAD and await its result: the one marshal every op uses. A disposed
     /// session, a dead loop or a thrown delegate all surface as the delegate's own exception path, never a wedge. Bounded
     /// by <see cref="RenderSessionPoolOptions.OpTimeout"/>, and an operation the UI thread never finishes POISONS the
-    /// instance (see <see cref="RunBoundedAsync{T}"/>).
+    /// instance (see <see cref="RunBoundedAsync{T}"/>). A renderer that died answers nothing, so the operation under way
+    /// and every later one fail at once with a <see cref="SessionEndedException"/> instead of waiting that out.
     /// </summary>
     private Task<T> OnUiAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken)
     {
@@ -161,6 +162,9 @@ public sealed class RenderSession : IAsyncDisposable
         // lease never returns, and the pool's permit is gone for good.
         return RunBoundedAsync(work, cancellationToken);
     }
+
+    private static SessionEndedException RendererDied() =>
+        new("The render session's browser ended. It is discarded when the lease returns.");
 
     /// <summary>
     /// The other half: escaping the await hands the CALLER back but leaves the wedged page in the pool, so this adds a
@@ -185,7 +189,16 @@ public sealed class RenderSession : IAsyncDisposable
         bounded.CancelAfter(_opTimeout);
         try
         {
-            return await _ui.InvokeAsync(Tracked, bounded.Token).ConfigureAwait(false);
+            if (_instance.Died.IsCompleted) throw RendererDied();
+            var running = _ui.InvokeAsync(Tracked, bounded.Token);
+            // Dead by the time it answered is dead: what the engine says for it then (null, or an exception of its own) is no
+            // answer. The caller's own cancel still is one.
+            if (await Task.WhenAny(running, _instance.Died).ConfigureAwait(false) != running || (_instance.Died.IsCompleted && !running.IsCanceled))
+            {
+                _ = running.ContinueWith(static t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                throw RendererDied();
+            }
+            return await running.ConfigureAwait(false);
         }
         catch (Exception ex)
         {

@@ -86,6 +86,10 @@ public sealed class SessionWindowDefinition
     /// <summary>The scope the window's browser publishes under.</summary>
     public required Func<string?> Scope { get; init; }
 
+    /// <summary>Called when the page's renderer or the browser itself is gone for good, as
+    /// <see cref="SessionBrowserDefinition.OnGone"/> is. The window stays: whoever opened it closes it.</summary>
+    public Action<SessionProcessReport>? OnGone { get; init; }
+
     /// <summary>The window's title.</summary>
     public string Title { get; init; } = "Session";
 
@@ -121,6 +125,13 @@ public interface ISessionBrowser
     /// (refused, or a download), is raised.
     /// </summary>
     event Action<SessionNavigationResult>? NavigationCompleted;
+
+    /// <summary>
+    /// The page of the navigation <see cref="Navigate"/> started, or of one after it, has begun to arrive: the server has
+    /// answered, and a script runs in that page from here. Not raised for an error page. What tells a server that is slow
+    /// from a page that is stuck; a browser that never raises it reports <see cref="SessionPageState.Loading"/> for both.
+    /// </summary>
+    event Action? DocumentStarted { add { } remove { } }
 
     /// <summary>
     /// Asked before every main-frame navigation, with where it is going: true cancels it. The browser guards the call,
@@ -212,6 +223,7 @@ public interface ISessionWindow
     /// <summary>Close the window, past <see cref="Closing"/>.</summary>
     void Close();
 
-    /// <summary>Completes when the window is gone, and with it the hold its browser had on the profile.</summary>
+    /// <summary>Completes when the window is gone. The engine lets go of the profile's files a moment later (up to 2 s,
+    /// measured): a host opens the profile again meanwhile, and <see cref="InteractiveSession.ClearProfileAsync"/> waits.</summary>
     Task Closed { get; }
 }

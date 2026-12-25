@@ -110,7 +110,7 @@ public sealed unsafe class ChromiumSessionHost : ISessionHost
             if (SettleLeft(profile) is { Ticks: > 0 } wait) return Settled(wait, cancellationToken, () => OpenWindowAsync(definition, cancellationToken));
             var (context, ready) = Open(profile);
             return SessionCalls.Made<ISessionWindow>(ready, profile, definition.Options.InitTimeout, cancellationToken, _ui,
-                () => OpenWindow(definition.Options, definition.Scope, onGone: null, definition.Title, definition.ClientSize, definition.MinimumSize,
+                () => OpenWindow(definition.Options, definition.Scope, definition.OnGone, definition.Title, definition.ClientSize, definition.MinimumSize,
                     definition.Revealed, modal: true, definition.BackColor, profile, (_cef_request_context_t*)context, owned: true, place: null),
                 window => ((ChromiumSessionWindow)window).Opened, window => TearDown((ChromiumSessionWindow)window),
                 () => Release((_cef_request_context_t*)context, profile));

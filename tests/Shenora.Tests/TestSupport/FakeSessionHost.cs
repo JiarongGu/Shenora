@@ -53,19 +53,34 @@ internal sealed class FakeSessionHost(TestUiThread ui) : ISessionHost
 
     public ISessionBrowserContext CreateContext() => new NoContext();
 
+    /// <summary>What every browser it hands out answers to a DevTools call; see <see cref="FakeSessionBrowser.DevTools"/>.</summary>
+    public Func<string, Task<string>>? DevTools { get; init; }
+
+    /// <summary>Why the next browser cannot be made, once; null makes it.</summary>
+    public Exception? Refuses { get; set; }
+
     /// <summary>Every browser handed out, in order.</summary>
     public List<FakeSessionBrowser> Created { get; } = [];
 
     public Task<ISessionBrowser> CreateAsync(SessionBrowserDefinition definition, CancellationToken cancellationToken)
     {
-        var browser = new FakeSessionBrowser { Definition = definition };
+        if (Refuses is { } refusal)
+        {
+            Refuses = null;
+            return Task.FromException<ISessionBrowser>(refusal);
+        }
+        var browser = new FakeSessionBrowser { Definition = definition, DevTools = DevTools };
         Created.Add(browser);
         return Task.FromResult<ISessionBrowser>(browser);
     }
 
+    /// <summary>What happens while a window opens, before it is handed over; null is nothing.</summary>
+    public Action<SessionWindowDefinition>? Opening { get; init; }
+
     public Task<ISessionWindow> OpenWindowAsync(SessionWindowDefinition definition, CancellationToken cancellationToken)
     {
-        LastWindow = new FakeSessionWindow(ui, definition.Revealed);
+        Opening?.Invoke(definition);
+        LastWindow = new FakeSessionWindow(ui, definition);
         return Task.FromResult<ISessionWindow>(LastWindow);
     }
 
@@ -76,15 +91,17 @@ internal sealed class FakeSessionHost(TestUiThread ui) : ISessionHost
 }
 
 /// <summary>An interactive session's window with no screen behind it.</summary>
-internal sealed class FakeSessionWindow(TestUiThread ui, bool revealed) : ISessionWindow
+internal sealed class FakeSessionWindow(TestUiThread ui, SessionWindowDefinition definition) : ISessionWindow
 {
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public ISessionBrowser Browser { get; } = new FakeSessionBrowser();
+    public FakeSessionBrowser Page { get; } = new();
+
+    public ISessionBrowser Browser => Page;
 
     public Func<bool, bool>? Closing { get; set; }
 
-    public bool IsRevealed { get; private set; } = revealed;
+    public bool IsRevealed { get; private set; } = definition.Revealed;
 
     public Task Closed => _closed.Task;
 
@@ -93,6 +110,10 @@ internal sealed class FakeSessionWindow(TestUiThread ui, bool revealed) : ISessi
     public void FitToContent(int cssWidth, int cssHeight) { }
 
     public void Close() => _closed.TrySetResult();
+
+    /// <summary>The page's renderer dies, as a shell reports it: on the UI thread, with the window still up.</summary>
+    public Task DieAsync() => ui.InvokeAsync(() =>
+        definition.OnGone?.Invoke(new SessionProcessReport("RenderProcessExited", "crashed", 1, Terminal: true)));
 
     /// <summary>Someone other than the session closes it, on the UI thread: a person (<paramref name="byUser"/>), or the
     /// app or the OS. True when it closed; false when the session held it.</summary>

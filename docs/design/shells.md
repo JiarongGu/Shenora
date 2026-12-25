@@ -658,7 +658,15 @@ context, and the interactive window as a modal `ShowDialog`, which it runs in a 
 so the caller gets the window as it shows and drives it from inside the nested loop. ⚠ **`FormClosed` is not the end
 of a window** — cleanup happens after `Application.Run` returns, or a WebView2 child leaves a locked profile folder
 behind. ⚠ **The interactive flow ends with its window**: a close nobody holds (the app exiting, a bare `WM_CLOSE`)
-takes the window without cancelling `WindowClosed`, so the session stops waiting on the driver then.
+takes the window without cancelling `WindowClosed`, so the session stops waiting on the driver then. It ends with its
+browser too (`SessionWindowDefinition.OnGone`, `SESSION_BROWSER_GONE`) and with the caller's cancel, and closes the window
+itself: one left up holds the app's input and the profile with nothing to show.
+
+⚠ **A page can hang with its engine alive, and neither engine says so** unless a person has typed at it (measured: 45 s of a
+blocked page, no event). `SessionController` tells a stuck page from a slow one by two facts together: whether the document has
+arrived (`ISessionBrowser.DocumentStarted`), and whether it answers a script. A script's silence alone proves nothing, since one asked
+before the server has answered waits with it. A limit is put on the wait only where nobody can end it: once a person has closed the
+window, and in a window never revealed. On screen the person decides.
 
 The Chromium shell reuses the same session browser for a fourth shape it does not share with WebView2: a **web panel**
 (`ChromiumWebPanel`, D97). `ChromiumWindows.CreateWebPanelAsync` finds a named window on CEF's UI thread, then

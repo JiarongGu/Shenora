@@ -140,6 +140,11 @@ internal sealed unsafe class ChromiumSessionBrowser : ISessionBrowser, ISessionB
 
     public event Action<SessionNavigationResult>? NavigationCompleted;
 
+    public event Action? DocumentStarted;
+
+    // A navigation has begun since Navigate was called: the page one is replacing can still arrive after it.
+    private bool _navigating;
+
     public Func<string, bool>? CancelNavigation { get; set; }
 
     public bool CancelDownloads { get; set; }
@@ -150,6 +155,7 @@ internal sealed unsafe class ChromiumSessionBrowser : ISessionBrowser, ISessionB
         using var frame = new CefRef<_cef_frame_t>(_browser->get_main_frame(_browser));
         if (frame.IsNull) return;
         _navigation.Requested(url);
+        _navigating = false;
         fixed (char* u = url)
         {
             var target = CefStrings.View(u, url.Length);
@@ -518,13 +524,21 @@ internal sealed unsafe class ChromiumSessionBrowser : ISessionBrowser, ISessionB
     /// Once the DevTools setup has been answered: what it installs (the page's <c>postMessage</c>, the Fetch domain)
     /// reaches only documents made after that, and the first navigation otherwise races it (measured: the shim missing
     /// from the first page and present on the next). Completes whether or not each call succeeded; a refusal is logged.
+    /// Fails at once when the renderer dies first: it answers none of them, and the wait was the whole
+    /// <see cref="SessionBrowserOptions.InitTimeout"/>.
     /// </summary>
-    public Task Ready => Task.WhenAll(_setup);
+    public Task Ready => SessionCalls.UnlessDead(Task.WhenAll(_setup), _died.Task);
+
+    /// <summary>Drop the page the browser was made on from its history once another is shown: in a window, a person or a host's
+    /// own back button would step back to a blank page (measured: <see cref="CanGoBack"/> true on the first page).</summary>
+    internal bool ForgetFirstPage { get; set; }
 
     /// <summary>The page the browser was made on has loaded (or failed): its completion can no longer reach a session's
-    /// first navigation. A windowless browser is made on about:blank; see ChromiumSessionHost.Create.</summary>
-    internal Task FirstPage => _firstPage.Task;
+    /// first navigation. A windowless browser is made on about:blank; see ChromiumSessionHost.Create. Fails as
+    /// <see cref="Ready"/> does.</summary>
+    internal Task FirstPage => SessionCalls.UnlessDead(_firstPage.Task, _died.Task);
     private readonly TaskCompletionSource _firstPage = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _died = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private void Setup(DevToolsChannel devTools, string method, string parametersJson) =>
         _setup.Add(devTools.CallAsync(method, parametersJson).ContinueWith(t =>
@@ -547,14 +561,27 @@ internal sealed unsafe class ChromiumSessionBrowser : ISessionBrowser, ISessionB
         _closed = null;
         closed?.Invoke();
         _closedSignal.TrySetResult();
+        // In a window it goes with the window, whose own close (the host window's, a person's) is told by that.
+        if (_windowless && !_closing) ClosedByItsPage();
     }
 
-    private void RendererGone(cef_termination_status_t status, int errorCode)
+    internal void RendererGone(cef_termination_status_t status, int errorCode)
     {
+        _died.TrySetResult();
         var report = new SessionProcessReport("RenderProcessExited", status.ToString(), errorCode, Terminal: true);
         SessionLog(l => l.LogWarning("Session browser renderer terminated: {Status}, code {Code}.", status, errorCode));
         Publish(SessionEvents.ProcessFailed, () => report);
         if (_onGone is { } gone) AppCallback.Run(() => gone(report));
+    }
+
+    // Off-screen, a page's own window.close() really closes the browser, where WebView2 only reports it. Nobody else closes
+    // it, so nobody else can tell the session: a stream went on for ever with its last picture, and a pool leased a browser
+    // that was gone (measured). No process failed, so PROCESS_FAILED is not published; WINDOW_CLOSE_REQUESTED was.
+    private void ClosedByItsPage()
+    {
+        _died.TrySetResult();
+        SessionLog(l => l.LogWarning("Session browser closed by its own page."));
+        if (_onGone is { } gone) AppCallback.Run(() => gone(new SessionProcessReport("BrowserClosed", "window.close", 0, Terminal: true)));
     }
 
     // The request filter (RequestFilter), asked on the UI thread as in the WinForms shell. FAILS OPEN, reported once.
@@ -672,9 +699,9 @@ internal sealed unsafe class ChromiumSessionBrowser : ISessionBrowser, ISessionB
             return 1;
         }
 
-        // CEF is about to close the browser: the session closing it, or the page's own window.close() (which Chromium
-        // allows only a window script opened). Only the page's is reported. 0 lets the close go ahead, as a windowless
-        // browser's must.
+        // CEF is about to close the browser: the session closing it, or the page's own window.close(), which goes through
+        // for a page no script opened too, whatever its history (measured off-screen). Only the page's is reported. 0 lets
+        // the close go ahead, as a windowless browser's must; what is left to tell of it is ClosedByItsPage's.
         [UnmanagedCallersOnly]
         private static int DoClose(_cef_life_span_handler_t* self, _cef_browser_t* browser)
         {
@@ -705,8 +732,20 @@ internal sealed unsafe class ChromiumSessionBrowser : ISessionBrowser, ISessionB
         public Load(ChromiumSessionBrowser owner)
         {
             _owner = owner;
+            Struct->on_load_start = &LoadStart;
             Struct->on_load_end = &LoadEnd;
             Struct->on_load_error = &LoadError;
+        }
+
+        // Once the document is committed. A failed navigation's error page is told by its error, which comes first.
+        [UnmanagedCallersOnly]
+        private static void LoadStart(_cef_load_handler_t* self, _cef_browser_t* browser, _cef_frame_t* frame, cef_transition_type_t transition)
+        {
+            using var b = new CefRef<_cef_browser_t>(browser);
+            using var f = new CefRef<_cef_frame_t>(frame);
+            var owner = From<Load>(self)._owner;
+            if (frame == null || frame->is_main(frame) != 1 || !owner.Mine(browser) || !owner._navigating || owner._navigationFailed) return;
+            AppCallback.Run(() => owner.DocumentStarted?.Invoke());
         }
 
         [UnmanagedCallersOnly]
@@ -766,6 +805,12 @@ internal sealed unsafe class ChromiumSessionBrowser : ISessionBrowser, ISessionB
             var owner = From<Display>(self)._owner;
             if (frame == null || frame->is_main(frame) != 1 || !owner.Mine(browser)) return;
             var address = CefStrings.Read(url);
+            if (owner.ForgetFirstPage && address != "about:blank")
+            {
+                owner.ForgetFirstPage = false;
+                // Posted: the navigation is still being committed here.
+                owner._ui.Post(() => { _ = Observe(owner.CallDevToolsAsync("Page.resetNavigationHistory", "{}")); });
+            }
             owner.Publish(SessionEvents.SourceChanged, () => new SessionSource(address, owner._title), coalesce: true);
         }
 
@@ -812,6 +857,7 @@ internal sealed unsafe class ChromiumSessionBrowser : ISessionBrowser, ISessionB
             var url = CefStrings.TakeUserFree(request->get_url(request));
             if (isRedirect == 0) owner._navigationFailed = false;   // a new navigation, which has not failed yet
             owner._navigation.Started(url);
+            owner._navigating = true;
             owner.Publish(SessionEvents.NavigationStarting, () => new SessionSource(url, owner._title));
             if (owner.CancelNavigation is not { } cancel) return 0;
             try { return cancel(url) ? 1 : 0; }
@@ -1201,6 +1247,25 @@ internal static class SessionCalls
         if (failed is null) return made;
         await tearDown(made).ConfigureAwait(false);
         throw failed;
+    }
+
+    /// <summary>Wait for <paramref name="work"/>, which nothing finishes once the renderer has <paramref name="died"/>.</summary>
+    public static async Task UnlessDead(Task work, Task died)
+    {
+        if (await Task.WhenAny(work, died).ConfigureAwait(false) != work)
+            throw new SessionEndedException("The session browser's renderer process ended while the browser was being made.");
+        await work.ConfigureAwait(false);
+    }
+
+    /// <summary>Wait for <paramref name="opening"/>, which nothing finishes once its window has <paramref name="closed"/>.</summary>
+    public static async Task UnlessClosed(Task opening, Task closed)
+    {
+        if (await Task.WhenAny(opening, closed).ConfigureAwait(false) != opening)
+        {
+            _ = opening.ContinueWith(static t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            throw new OperationCanceledException("The session's window closed while it opened.");
+        }
+        await opening.ConfigureAwait(false);
     }
 
     /// <summary>The browser in the window once it is open.</summary>
