@@ -29,6 +29,7 @@ internal static class Program
         });
 
         IEventBus? events = null;
+        SessionDemo? sessions = null;
         builder.UseChromium(new ChromiumHostOptions
         {
             // Packaged: the page built into the app's assembly (wwwroot, embedded by the csproj). In development
@@ -39,7 +40,10 @@ internal static class Program
                 Assembly = typeof(Program).Assembly,
                 ResourcePrefix = "Shenora.Sample.Chromium.wwwroot",
             }))),
-            DevUrl = "http://localhost:3901",   // samples/Shenora.Sample.Web: npm run dev:chromium
+            // samples/Shenora.Sample.Web: npm run dev:chromium. LifecycleProbe needs development mode, for its port, and the packaged page.
+            DevUrl = LifecycleSteps.On ? null : "http://localhost:3901",
+            IsDevelopment = LifecycleSteps.On ? true : null,
+            DevToolsPort = LifecycleProbe.Port,
             Window = new ChromiumWindowOptions
             {
                 Title = "Shenora Chromium Sample",
@@ -79,12 +83,16 @@ internal static class Program
             ColorScheme = ColorScheme.Dark,
             // The page may not be zoomed (the default), except where ZoomProbe is asked for its control or its scroll timing.
             AllowZoom = ZoomProbe.AllowZoom,
+            // The pane that streams a page and the off-screen render (SessionDemo) draw with no window.
+            OffscreenSessions = true,
             // What the page may download and be granted, and what happens when its renderer goes: the shell's defaults, except in
             // HooksProbe, which sets all three (null otherwise).
             OnDownloadStarting = HooksProbe.OnDownloadStarting,
             OnDownloadProgress = HooksProbe.OnDownloadProgress,
             OnPermissionRequested = HooksProbe.OnPermissionRequested,
             OnProcessFailed = HooksProbe.OnProcessFailed,
+            // The page that watched the stream is gone, so the stream goes too: a page's own cleanup does not run on a reload.
+            OnPageEnded = _ => sessions?.Streams.PageGone(),
             OnCertificateError = HooksProbe.OnCertificateError,
             OnFileDialog = HooksProbe.OnFileDialog,
             OnAuthRequest = HooksProbe.OnAuthRequest,
@@ -184,14 +192,24 @@ internal static class Program
             app.Services.GetRequiredService<MissionSchedulerOptions>().Observers =
                 [new MissionEventPublisher(events, PortableSampleModule.Module)];
             app.Services.GetRequiredService<IMissionScheduler>().Lane(MissionLanes.DemoIo).Capacity = 2;
+            sessions = new SessionDemo(app, Module);
             PanelProbe.StartIfAsked(app);   // opt-in: the web panel run for real (see PanelProbe)
             CodecProbe.StartIfAsked(app);   // opt-in: what the engine decodes (see CodecProbe)
             HooksProbe.StartIfAsked(app);   // opt-in: the app's hooks on downloads, permissions and renderer failure (see HooksProbe)
+            LifecycleProbe.StartIfAsked(app);   // opt-in: streams, reloads and the close (see LifecycleSteps)
+        });
+        builder.OnStopping(_ =>
+        {
+            LifecycleProbe.Mark("the message loop has ended");
+            sessions?.Dispose();
+            LifecycleProbe.Mark("the app has stopped");
+            Console.WriteLine("Shenora.Sample.Chromium: stopped");   // however it was asked to end (LinuxEndRequestsTests)
         });
         builder.Services.AddIpcModule<PortableSampleModule>();
 
         using var app = builder.Build();
         app.Run();
+        LifecycleProbe.Mark("CEF has shut down");
         return 0;
     }
 }

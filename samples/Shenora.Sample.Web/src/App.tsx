@@ -11,6 +11,9 @@ import {
   type ShellInfo,
 } from '@shenora/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Row } from './Row';
+import { RenderRow } from './RenderRow';
+import { StopPanel } from './StopPanel';
 import { StreamViewer } from './StreamViewer';
 
 // Injected by the desktop host (WebViewHostOptions.InjectedGlobals — camelCase JSON).
@@ -80,6 +83,8 @@ function TitleBar({ hosted, commands }: { hosted: boolean; commands: WindowComma
   const button: React.CSSProperties = {
     background: 'none',
     border: 'none',
+    borderRadius: 0,
+    padding: 0,
     color: '#eceaf2',
     width: '2.6rem',
     height: '2rem',
@@ -146,25 +151,21 @@ function SlowPanel({ hosted }: { hosted: boolean }) {
   const stream = () => getBridge().post('SAMPLE', 'SLOW', { payload: { mode: 'stream', ms: 3000 } });
 
   return (
-    <p style={row} data-testid="slow-state">
+    <Row centered testId="slow-state">
       <button
-        style={{ padding: '0.35rem 0.75rem' }}
         disabled={!hosted}
         data-testid="btn-slow-block"
         onClick={block}
       >
         block the UI thread (3s)
       </button>
-      {' '}
       <button
-        style={{ padding: '0.35rem 0.75rem' }}
         disabled={!hosted}
         data-testid="btn-slow-stream"
         onClick={stream}
       >
         stream it instead
       </button>
-      {' '}
       <span style={request ? value : { color: '#9a9a9a' }}>
         {request
           // `detail.text` already carries "onUiThread: False" from the host's Report() call — the
@@ -176,18 +177,14 @@ function SlowPanel({ hosted }: { hosted: boolean }) {
           appears whenever there is one in flight. The flag existed on the options record a caller
           passed when STARTING an operation, and that record is gone. */}
       {request && (
-        <>
-          {' '}
-          <button
-            style={{ padding: '0.2rem 0.6rem' }}
-            data-testid="btn-slow-cancel"
-            onClick={() => useShenoraRequests.actions.cancel(request.id)}
-          >
-            cancel
-          </button>
-        </>
+        <button
+          data-testid="btn-slow-cancel"
+          onClick={() => useShenoraRequests.actions.cancel(request.id)}
+        >
+          cancel
+        </button>
       )}
-    </p>
+    </Row>
   );
 }
 
@@ -226,33 +223,29 @@ function SchedulerPanel({ hosted }: { hosted: boolean }) {
     list.map((m) => m.kind).sort().join(', ') || '—';
 
   return (
-    <p style={row} data-testid="scheduler-state">
+    <Row centered testId="scheduler-state">
       <button
-        style={{ padding: '0.35rem 0.75rem' }}
         disabled={!hosted}
         data-testid="btn-schedule-demo"
         onClick={() => getBridge().post('SAMPLE_LOGIC', 'SCHEDULE_DEMO')}
       >
         schedule 4 items (2 contend)
       </button>
-      {' '}
       {/* Two CHAINS whose staging overlaps and whose file landings do not — the composition the
           file-update queue exists for. Same operations store: a chain is one mission. */}
       <button
-        style={{ padding: '0.35rem 0.75rem' }}
         disabled={!hosted}
         data-testid="btn-chain-demo"
         onClick={() => getBridge().post('SAMPLE_LOGIC', 'CHAIN_DEMO')}
       >
         2 chains (stage ∥, land 1-at-a-time)
       </button>
-      {' '}
       <span style={running.length || queued.length ? value : { color: '#9a9a9a' }}>
         {running.length || queued.length
           ? `running ${running.length} [${kinds(running)}] · queued ${queued.length} [${kinds(queued)}]`
           : 'scheduler: idle'}
       </span>
-    </p>
+    </Row>
   );
 }
 
@@ -314,22 +307,15 @@ export function App() {
   });
 
   const [panelOpen, setPanelOpen] = useState(false);
+  const [panelError, setPanelError] = useState<string>();
   const refreshPanel = () =>
     getBridge().invoke<{ open: boolean }>('SAMPLE', 'HAS_PANEL').then((r) => setPanelOpen(r.open), () => {});
-
-  // P5: lease a pooled OFF-SCREEN browser session in the host and render this very page in it —
-  // the returned title/length come from the offscreen page's LIVE DOM (its JS ran). The host's
-  // navigation guard only allows loopback URLs, so the packaged (virtual-host) origin shows the
-  // structured refusal instead — the policy seam, demonstrated either way.
-  const [probe, setProbe] = useState<string>();
-  const runProbe = () => {
-    setProbe('leasing an offscreen session…');
-    getBridge()
-      .invoke<{ length: number; title: string }>('RENDER', 'PROBE', { payload: { url: window.location.origin } })
-      .then(
-        (r) => setProbe(`offscreen "${r.title}" rendered — ${r.length} chars of live DOM`),
-        (e) => setProbe(`refused/failed: ${e.message}`),
-      );
+  const togglePanel = () => {
+    setPanelError(undefined);
+    getBridge().invoke('SAMPLE', panelOpen ? 'CLOSE_PANEL' : 'OPEN_PANEL').then(
+      () => setTimeout(refreshPanel, 300),
+      // It may have opened all the same (TIMEOUT, DISCONNECTED), so ask the host rather than assume it did not.
+      (error: Error) => { setPanelError(error.message); void refreshPanel(); });
   };
 
   return (
@@ -384,37 +370,22 @@ export function App() {
               ? <span style={value}>dropped: {dropped.join(', ')}</span>
               : 'drop files here (native OS paths)'}
           </div>
-          <p style={{ ...row, marginTop: '1rem' }}>
+          <Row centered>
             <button
               data-testid="btn-panel"
-              style={{ background: '#2c2c2c', color: '#eceaf2', border: '1px solid #555', borderRadius: 6, padding: '0.4rem 0.9rem' }}
-              onClick={() => {
-                void getBridge().invoke('SAMPLE', panelOpen ? 'CLOSE_PANEL' : 'OPEN_PANEL')
-                  .then(() => setTimeout(refreshPanel, 300));
-              }}
+              onClick={togglePanel}
             >
               {panelOpen ? 'close the secondary window' : 'open a secondary window'}
             </button>
-            {' '}
-            <span data-testid="panel-state" style={panelOpen ? value : { color: '#9a9a9a' }}>
-              panel: {panelOpen ? 'open' : 'closed'}
+            <span data-testid="panel-state" style={panelError ? missing : panelOpen ? value : { color: '#9a9a9a' }}>
+              panel: {panelOpen ? 'open' : 'closed'}{panelError && ` (${panelError})`}
             </span>
-          </p>
-          <p style={row}>
-            <button
-              data-testid="btn-render"
-              style={{ background: '#2c2c2c', color: '#eceaf2', border: '1px solid #555', borderRadius: 6, padding: '0.4rem 0.9rem' }}
-              onClick={runProbe}
-            >
-              render this page off-screen
-            </button>
-            {' '}
-            <span data-testid="render-state" style={probe?.startsWith('offscreen') ? value : { color: '#9a9a9a' }}>
-              {probe ?? 'sessions: idle'}
-            </span>
-          </p>
+          </Row>
+          {/* P5: this very page in a pooled off-screen session. The guard allows this app's own origin and loopback. */}
+          <RenderRow url={window.location.origin} label="render this page off-screen" centered />
           <SlowPanel hosted={hosted} />
           <SchedulerPanel hosted={hosted} />
+          <StopPanel hosted={hosted} centered />
           {/* The kit ships the streaming PRIMITIVE; this pane is the product built on it, and it
               lives here in the sample precisely because the library must not decide it (D21/D22). */}
           <StreamViewer hosted={hosted} />

@@ -36,7 +36,7 @@ public class LinuxZoomTests
         Assert.True(Heard(log, "wheel main ctrl=1") >= 6, "the page heard too few Ctrl+wheels");
         Assert.True(Heard(log, "wheel frame ctrl=1") >= 3, "the frame heard too few Ctrl+wheels");
         // None zoomed: the zoom the profile held was undone as the page loaded, and never left 1 after it, in either document, and
-        // every Ctrl+wheel was cancelled before the page's own listener.
+        // every Ctrl+wheel was cancelled.
         var firstInput = log.ToList().FindIndex(l => l.Contains("wheel ") || l.Contains("keydown "));
         Assert.All(log.Skip(firstInput).Select(l => Level.Match(l)).Where(m => m.Success), m => Assert.Equal("1", m.Groups[2].Value));
         Assert.Equal("1", LastLevel(log, "main"));

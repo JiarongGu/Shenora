@@ -5,10 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Shenora mobile sample</title>
 <!--
-  MAUI's own bridge library. WITHOUT THIS `window.HybridWebView` simply does not exist, and the
-  failure is quiet in the worst way: the page renders, the log prints "-> SHENORA/READY" (because
-  that line runs BEFORE the send), the TypeError goes nowhere visible, and the host sits there
-  reporting "waiting for the page handshake". Found exactly that way on the first run.
+  MAUI's own bridge library. WITHOUT THIS `window.HybridWebView` simply does not exist: the page finds no
+  host, every request rejects with NO_TRANSPORT, and the host sits there reporting "waiting for the page
+  handshake".
   .NET 10 serves it from _framework/; on .NET 9 you shipped a copy under scripts/ yourself.
 -->
 <script src="_framework/hybridwebview.js"></script>
@@ -139,6 +138,7 @@
   button { flex: 1 1 auto; min-width: 90px; padding: 10px 8px; border-radius: 8px;
            border: 1px solid #333a45; background: #1e232b; color: #e6e6e6; font: inherit; }
   button:active { background: #2b323d; }
+  button:disabled { opacity: .45; }
   #log { border: 1px solid #262c35; border-radius: 8px; padding: 8px; height: 30vh;
          overflow: auto; background: #0f1114; white-space: pre-wrap; word-break: break-word; }
   .t { color: #5c6672; }
@@ -168,6 +168,13 @@
 <div class="row">
   <button id="oheld">ORIENT HELD (turn the phone)</button>
 </div>
+<!-- One slow request the page waits on, can stop, and finds again when the page itself was made anew. -->
+<div class="row">
+  <button id="wstart">SLOW WORK (4 s)</button>
+  <button id="wstop" disabled>stop</button>
+  <button id="wignore">the stop is: obeyed</button>
+</div>
+<div id="wstate" class="sub" role="status">slow work: idle</div>
 <!--
   DM1 — the media probe. `/media?<payload>` (built by the SHIPPED mediaUrl) is answered by the shell's
   interceptor plus Shenora.Core's file middleware — no media package involved.
@@ -216,18 +223,14 @@
 </div><!-- /#scroll -->
 
 <script type="module">
-// This page speaks the envelope by hand — a real app uses `@shenora/react`'s bridge, which does
-// correlation, timeouts and category routing. What it does NOT hand-write is the TRANSPORT: it
-// imports the shipped `createHostTransport()` from the published package, so the code carrying
-// bytes on this device is the code an adopter gets, not a copy of it.
-//
-// dist/transport.js is dependency-free ESM, which is why a plain file drop works here with no
-// bundler. If it is absent (a fresh clone that has not built the npm package), the inline fallback
-// below keeps the sample runnable — and the log says which one is in use, because "it works" means
-// different things for the two.
+// This page has no React and no bundler, and talks to the host through the SHIPPED client all the same:
+// `ShenoraBridge` and the event bus from @shenora/react load as plain ES modules, because nothing they import
+// needs React. ⚠ Do not write the envelope or a stand-in transport here again. The stand-in took over without a
+// sound once the shipped transport gained an import this app did not carry, and hand-counted ids start again at 1
+// on every load, so an answer to the page before a reload matched a request of the page after it.
 const logEl = document.getElementById('log');
-let seq = 0;
-const pending = new Map();
+/** The shipped client, once it is loaded below. */
+let bridge = null;
 
 function log(cls, text) {
   const time = new Date().toISOString().substr(11, 8);
@@ -244,57 +247,51 @@ function log(cls, text) {
 // ⚠ `console.log` was tried FIRST and does not work: WebKit does not forward a page's console to the
 // unified log (measured on the simulator — a tagged line, zero hits). Hence the IPC route.
 //
-// ⚠⚠ TWO recursion traps, and both bite instantly if you route this through post()/log():
-//   1. post() CALLS log(), so a mirror inside log() would log→post→log forever. This sends on the raw
-//      channel itself and never calls log().
-//   2. The host ANSWERS every request, and the response handler calls log() — so the reply to a mirrored
-//      line would mirror again, and the host would answer that. The `d`-prefixed id below is what the
-//      response handler uses to drop these silently.
-let diagSeq = 0;
-let diagReported = false;
+// ⚠ It never goes through request(), which logs: a mirrored line would be logged, mirrored, logged… A one-way
+// post has no answer to log either, and one that FAILS comes to onPostError below.
 function mirrorToHost(text) {
-  try {
-    channel.post(JSON.stringify({
-      id: `d${++diagSeq}`, module: 'PAGE_DIAG', type: 'LOG',
-      payload: { text }, timestamp: new Date().toISOString(),
-    }));
-  } catch { /* the channel may not exist yet during boot — a lost diagnostic must never break the page */ }
+  bridge?.post('PAGE_DIAG', 'LOG', { payload: { text } });
 }
 
-/** The last-resort channel, used only when the shipped package has not been built. */
-const inlineTransport = {
-  post: (message) => window.HybridWebView.SendRawMessage(message),
-  subscribe: (listener) => {
-    const handler = (e) => { if (typeof e.detail?.message === 'string') listener(e.detail.message); };
-    window.addEventListener('HybridWebViewMessageReceived', handler);
-    return () => window.removeEventListener('HybridWebViewMessageReceived', handler);
-  },
-};
+const describe = (error) => `${error?.code ?? error}${error?.parameters ? ' ' + JSON.stringify(error.parameters) : ''}`;
 
-let channel = inlineTransport;
-let channelSource = 'INLINE fallback (dist/transport.js was not bundled)';
+let bus;
 try {
-  const shipped = await import('./shenora/transport.js');
-  const detected = shipped.createHostTransport();
-  if (detected) {
-    channel = detected;
-    channelSource = `SHIPPED @shenora/react transport (isShenoraAvailable=${shipped.isShenoraAvailable()})`;
-  }
-} catch {
-  // Absent or unparseable — the fallback above stands, and the log below says so.
+  const [client, events] = await Promise.all([import('./shenora/bridge.js'), import('./shenora/eventBus.js')]);
+  let diagReported = false;
+  bridge = new client.ShenoraBridge({
+    onPostError: (failure) => {
+      // The mirror's own failure is said once: the line saying it is mirrored too.
+      if (failure.module === 'PAGE_DIAG') {
+        if (diagReported) return;
+        diagReported = true;
+      }
+      log('err', `<- FAIL ${failure.module}/${failure.type} ${describe(failure.error)}`);
+    },
+  });
+  bus = events.eventBus;
+} catch (error) {
+  // Nothing below works without a client, and a stand-in here is what once hid that it was missing.
+  log('err', `NO CLIENT: @shenora/react is not in this app (${error}). Run "npm run build" in src/Shenora.React, `
+    + 'then build the app again.');
+  throw error;
 }
 
-function post(module, type, payload) {
-  const id = `c${++seq}`;
-  // ISO string, NOT Date.now(). The envelope's `timestamp` is a DateTimeOffset host-side and the
-  // kit's own client sends `new Date().toISOString()` (bridge.ts). Epoch milliseconds got the whole
-  // request dropped at the boundary with "The JSON value could not be converted to
-  // System.DateTimeOffset" — correctly logged host-side and, correctly, invisible to the page.
-  const request = { id, module, type, payload, timestamp: new Date().toISOString() };
+/** One request, logged on the way out and by how it ended. Answers its data, or undefined when it failed. */
+async function request(module, type, payload, options = {}) {
   log('out', `-> ${module}/${type} ${payload ? JSON.stringify(payload) : ''}`);
-  channel.post(JSON.stringify(request));
-  return id;
+  try {
+    const data = await bridge.invoke(module, type, { payload, ...options });
+    log('in', `<- OK ${module}/${type} ${data !== undefined && data !== null ? JSON.stringify(data) : '(no data)'}`);
+    return data;
+  } catch (error) {
+    log('err', `<- FAIL ${module}/${type} ${describe(error)}`);
+    return undefined;
+  }
 }
+
+/** A dialog waits on a person, so no time limit: the host answers when it closes. */
+const untilClosed = { timeoutMs: Infinity };
 
 /**
  * THE BACK-GESTURE PROBE — the only thing that makes the Android back path observable on a device.
@@ -320,71 +317,24 @@ function onBackPressed(payload) {
   if (handled) backBudget -= 1;
   // ⚠ Logged BEFORE the answer, so a press that is never answered is still visible as one that arrived.
   log('evt', `BACK: press ${token} handled=${handled} (budget left ${backBudget})`);
-  post('SHENORA.BACK', 'RESOLVE', { token, handled });
+  request('SHENORA.BACK', 'RESOLVE', { token, handled });
 }
 
-/**
- * The host driving this page's media element, installed further down where `vid` exists.
- *
- * ⚠ A HOLDER rather than a direct call, and the reason is this module's evaluation order: `vid` is
- * declared hundreds of lines below and `const`/`let` are in the temporal dead zone until then, so a
- * notification arriving during the initial evaluation would throw a ReferenceError inside the transport's
- * own listener. Null until the media section runs, and events before that are ordinary log lines.
- *
- * A second `channel.subscribe(...)` beside the media code would also work — every transport adds its own
- * listener per call and returns an unsubscribe — but it would re-parse every inbound message to read the
- * few that are the player's. This dispatches from the parse that already happened.
- */
-let playerCommand = null;
-
-channel.subscribe((raw) => {
-  let msg;
-  try { msg = JSON.parse(raw); }
-  catch { log('err', `<- unparseable: ${raw}`); return; }
-
-  // The host answers a request with a response envelope and pushes events as a NOTIFICATION BATCH
-  // (always a batch, even of one — the kit's rule). `category` is what discriminates them.
-  if (msg.category === 'notification') {
-    for (const n of (msg.payload ?? [])) {
-      log('evt', `<= EVENT ${n.module}/${n.type} ${n.payload ? JSON.stringify(n.payload) : ''}`);
-      if (n.module === 'SHENORA.MEDIA' && playerCommand) playerCommand(n);
-      if (n.module === 'SHENORA.BACK' && n.type === 'PRESSED') onBackPressed(n.payload);
-    }
-    return;
-  }
-  // Drop the host's replies to our own mirrored log lines. Logging them would call log(), which
-  // mirrors, which the host would answer — an endless round trip. See mirrorToHost.
-  //
-  // ⚠ But report the FIRST one, ONCE. A channel that silently swallows its own failure is worse than
-  // no channel: the mirror looked simply "not wired" for a whole round of debugging because every
-  // reply — including the error explaining why — was being dropped here. One-shot, so it cannot loop.
-  if (typeof msg.id === 'string' && msg.id.startsWith('d')) {
-    if (!diagReported) {
-      diagReported = true;
-      const verdict = msg.success === false
-        ? `FAILED ${msg.error?.code ?? '?'}${msg.error?.parameters ? ' ' + JSON.stringify(msg.error.parameters) : ''}`
-        : 'ok';
-      log('t', `page→host log channel: ${verdict} (reported once)`);
-    }
-    return;
-  }
-
-  if (msg.success === false) {
-    log('err', `<- FAIL ${msg.id} ${msg.error?.code}${msg.error?.parameters ? ' ' + JSON.stringify(msg.error.parameters) : ''}`);
-  } else {
-    log('in', `<- OK ${msg.id} ${msg.data !== undefined && msg.data !== null ? JSON.stringify(msg.data) : '(no data)'}`);
-  }
-});
+bus.subscribe('SHENORA.BACK', 'PRESSED', (event) => onBackPressed(event.payload));
+bus.subscribeToAll((event) =>
+  log('evt', `<= EVENT ${event.module}/${event.type} ${event.payload ? JSON.stringify(event.payload) : ''}`));
+// This page only prints events. One that keeps state from them reads that state again here.
+bus.subscribeToLoss((dropped) => log('err', `<= the host lost ${dropped} event(s)`));
 
 // Every route below is a REAL one on PortableSampleFacade — the same net10.0 assembly the desktop
 // sample hosts. The first version of this page invented a PATHS button and got a textbook
 // NO_HANDLER back, which was the error boundary working correctly and the page being wrong.
 // Shell-neutral strings: this page now runs on Android AND iOS, and "hello from android" showing up
 // in an iPhone screenshot is a small lie of exactly the kind a shared bundle invites.
-document.getElementById('echo').onclick  = () => post('SAMPLE_LOGIC', 'ECHO', { text: 'hello from the mobile shell' });
-document.getElementById('copy').onclick  = () => post('SAMPLE_LOGIC', 'COPY_TEXT', { text: 'copied on the mobile shell' });
-document.getElementById('read').onclick  = () => post('SAMPLE_LOGIC', 'READ_CLIPBOARD');
-document.getElementById('ui').onclick    = () => post('SAMPLE_LOGIC', 'UI_STATE');
+document.getElementById('echo').onclick  = () => request('SAMPLE_LOGIC', 'ECHO', { text: 'hello from the mobile shell' });
+document.getElementById('copy').onclick  = () => request('SAMPLE_LOGIC', 'COPY_TEXT', { text: 'copied on the mobile shell' });
+document.getElementById('read').onclick  = () => request('SAMPLE_LOGIC', 'READ_CLIPBOARD');
+document.getElementById('ui').onclick    = () => request('SAMPLE_LOGIC', 'UI_STATE');
 // THE HELD-ORIENTATION CHECK — what the automatic orientation probe cannot answer, because only a person can
 // turn the phone: a PORTRAIT lock must survive a physical rotation, and UNLOCK must turn to the way the phone
 // is HELD. Press, turn the phone to landscape within the 15 s, and keep holding it so through the unlock.
@@ -396,7 +346,7 @@ document.getElementById('oheld').onclick = () => {
   const shape = () => `${window.innerWidth}x${window.innerHeight}`;
   const portrait = () => window.innerHeight >= window.innerWidth;
   log('t', `ORIENT-HELD: locking PORTRAIT for 15 s — turn the phone to landscape now (viewport ${shape()})`);
-  post('SHENORA.ORIENTATION', 'LOCK', { orientation: 'portrait' });
+  request('SHENORA.ORIENTATION', 'LOCK', { orientation: 'portrait' });
   let seconds = 0, notPortrait = 0;
   const tick = window.setInterval(() => {
     seconds++;
@@ -406,7 +356,7 @@ document.getElementById('oheld').onclick = () => {
     window.clearInterval(tick);
     log('t', `ORIENT-HELD: lock held=${notPortrait === 0 ? 'PASS' : `FAIL (${notPortrait} of 15 readings not portrait)`}; `
       + 'UNLOCKING — keep holding the phone landscape');
-    post('SHENORA.ORIENTATION', 'UNLOCK');
+    request('SHENORA.ORIENTATION', 'UNLOCK');
     window.setTimeout(() => {
       log('t', `ORIENT-HELD: 4 s after unlock, viewport ${shape()} — held landscape expects `
         + `landscape: ${portrait() ? 'FAIL (still portrait)' : 'PASS'}`);
@@ -414,13 +364,95 @@ document.getElementById('oheld').onclick = () => {
     }, 4000);
   }, 1000);
 };
-document.getElementById('sched').onclick = () => post('SAMPLE_LOGIC', 'SCHEDULE_DEMO');
-document.getElementById('pick').onclick  = () => post('SAMPLE_LOGIC', 'PICK_FILE');
+document.getElementById('sched').onclick = () => request('SAMPLE_LOGIC', 'SCHEDULE_DEMO');
+document.getElementById('pick').onclick  = () => request('SAMPLE_LOGIC', 'PICK_FILE', undefined, untilClosed);
 // SAVE_TEXT is the same route the desktop calls. Success with a NULL filePath is the correct mobile
 // answer — the destination is a system grant, not an address — so the page must not read the missing
 // path as failure.
-document.getElementById('save').onclick  = () => post('SAMPLE_LOGIC', 'SAVE_TEXT', { text: 'saved from the mobile shell' });
-document.getElementById('bad').onclick   = () => post('SAMPLE_LOGIC', 'NO_SUCH_ROUTE');
+document.getElementById('save').onclick  = () => request('SAMPLE_LOGIC', 'SAVE_TEXT', { text: 'saved from the mobile shell' }, untilClosed);
+document.getElementById('bad').onclick   = () => request('SAMPLE_LOGIC', 'NO_SUCH_ROUTE');
+
+// ── ONE SLOW REQUEST, from the tap to what really became of it ────────────────────────────────────
+// The desktop samples' StopPanel by hand, over the same SLOW_WORK. A stop is a question, not an answer: the line says
+// `stopping` until the host replies, and then which it was.
+//
+// And the half only a phone needs. Android makes the page again for a font-size or language change, and the request goes
+// on without the page that sent it: its answer has nowhere to go. So a new page asks the host what is still running, and
+// can follow that and stop it by its id.
+const WORK = ['SAMPLE_LOGIC', 'SLOW_WORK'], REQUESTS = 'SHENORA.REQUESTS';
+const workStart = document.getElementById('wstart'), workStop = document.getElementById('wstop');
+const workIgnore = document.getElementById('wignore'), workState = document.getElementById('wstate');
+let finishAnyway = false;
+/** The id of work an earlier page of this app started, while this page follows it. */
+let inherited = null;
+let workBusy = false;
+let stopWork = () => {};
+
+const stepsOf = (progress) => (progress ? `${progress.value} of ${progress.total}` : 'no steps yet');
+function showWork(state, text) {
+  workBusy = state !== 'ended';
+  workStart.disabled = workIgnore.disabled = workBusy;
+  workStop.disabled = state !== 'running';
+  if (workState.textContent === `slow work: ${text}`) return;
+  workState.textContent = `slow work: ${text}`;
+  log('t', `WORK: ${text}`);
+}
+
+workIgnore.onclick = () => {
+  finishAnyway = !finishAnyway;
+  workIgnore.textContent = `the stop is: ${finishAnyway ? 'ignored' : 'obeyed'}`;
+};
+workStop.onclick = () => stopWork();
+workStart.onclick = () => {
+  const stopper = new AbortController();
+  let done = stepsOf();
+  const ended = ({ success, data, error }) => showWork('ended',
+    success ? (data.toldToStop ? 'finished, although it was told to stop' : 'finished')
+      : error.code === 'OPERATION_CANCELLED' ? `stopped at ${done}` : `failed: ${describe(error)}`);
+
+  showWork('running', `working: ${done}`);
+  stopWork = () => {
+    showWork('stopping', `stopping: ${done}, and the handler has not answered yet`);
+    stopper.abort();
+  };
+  bridge.invoke(...WORK, {
+    payload: { steps: 10, stepMs: 400, finishAnyway },
+    timeoutMs: Infinity,
+    signal: stopper.signal,
+    onProgress: ({ progress }) => { done = stepsOf(progress); showWork('running', `working: ${done}`); },
+    onLateResponse: ended,   // after a stop: the promise has rejected by then, and only this says how it ended
+  }).then((data) => ended({ success: true, data }),
+    (error) => { if (!stopper.signal.aborted) ended({ success: false, error }); });
+};
+
+/** What the host says of work this page did not start itself. */
+function followInherited({ id, state, progress, error }) {
+  const done = stepsOf(progress);
+  if (state === 'running') {
+    if (workStop.disabled && inherited === id) return;   // told to stop already: only its end is news
+    inherited = id;
+    stopWork = () => {
+      showWork('stopping', `stopping the last page's work: ${done}`);
+      request(REQUESTS, 'CANCEL', { requestId: id });
+    };
+    showWork('running', `still working for the page before this one: ${done}`);
+    return;
+  }
+  inherited = null;
+  showWork('ended', state === 'cancelled' ? `the last page's work stopped at ${done}`
+    : state === 'completed' ? "the last page's work finished, and its answer had no page to go to"
+      : `the last page's work failed: ${describe(error)}`);
+}
+async function findInherited() {
+  const all = await request(REQUESTS, 'LIST');
+  if (!Array.isArray(all) || (workBusy && !inherited)) return;
+  const found = all.find(({ id, module, type, state }) =>
+    (inherited ? id === inherited : module === WORK[0] && type === WORK[1] && state === 'running'));
+  if (found) followInherited(found);
+}
+bus.subscribe(REQUESTS, 'REQUEST_UPDATED', ({ payload }) => { if (payload?.id === inherited) followInherited(payload); });
+// The lost ones may have been the end of it, and nothing would say that again.
+bus.subscribeToLoss(() => { if (inherited) findInherited(); });
 
 // ── DM1: media over the resource seam ────────────────────────────────────────────────────────────
 // The URL is written with the trailing slash the platform inserts anyway (`app://media?x` arrives as
@@ -601,23 +633,20 @@ let pausedThisHide = false, resumeComing = false, holdPaused = false, shownAt = 
 const forgetHold = () => { pausedThisHide = false; resumeComing = false; holdPaused = false; };
 const reportPlayer = (state, error, asHidden = false) => {
   shownState = state;
-  try {
-    channel.post(JSON.stringify({
-      id: `m${++diagSeq}`, module: 'SHENORA.MEDIA', type: 'PLAYER_REPORT',
-      payload: {
-        state,
-        // SECONDS on the wire. `duration` is legitimately NaN before metadata lands and Infinity for a
-        // live stream, and the host guards both — but sending null is the honest form.
-        position: vid.currentTime,
-        duration: Number.isFinite(vid.duration) ? vid.duration : null,
-        // A rejected play() has no `MediaError` at all, so the caller's reason wins when it has one.
-        error: error ?? (vid.error ? `MEDIA_ERR_${vid.error.code}` : null),
-        // Once the platform has stopped the hidden element: the host HOLDS this position rather than carrying it.
-        ...(asHidden ? { hidden: true } : {}),
-      },
-      timestamp: new Date().toISOString(),
-    }));
-  } catch { /* the channel may not exist during boot — a lost report must never break playback */ }
+  // One-way: a lost report must never break playback, and a refused one is logged by onPostError.
+  bridge.post('SHENORA.MEDIA', 'PLAYER_REPORT', {
+    payload: {
+      state,
+      // SECONDS on the wire. `duration` is legitimately NaN before metadata lands and Infinity for a
+      // live stream, and the host guards both — but sending null is the honest form.
+      position: vid.currentTime,
+      duration: Number.isFinite(vid.duration) ? vid.duration : null,
+      // A rejected play() has no `MediaError` at all, so the caller's reason wins when it has one.
+      error: error ?? (vid.error ? `MEDIA_ERR_${vid.error.code}` : null),
+      // Once the platform has stopped the hidden element: the host HOLDS this position rather than carrying it.
+      ...(asHidden ? { hidden: true } : {}),
+    },
+  });
 };
 
 vid.addEventListener('loadedmetadata', () => reportPlayer('Opening'));
@@ -700,10 +729,19 @@ document.addEventListener('visibilitychange', () => {
 //
 // A React app gets this from `useMediaPlayer(ref)`; this is the same host→element half by hand, and it is
 // the reason the page can now be driven by the kit instead of by a probe's private copy of the logic.
-playerCommand = (n) => {
+//
+// The start-at seek waits for metadata, and a second load aborts the first, whose metadata then never comes: left
+// listening, the first track's seek would run on the second (hook parity).
+let pendingSeek = null;
+const cancelPendingSeek = () => {
+  if (pendingSeek) vid.removeEventListener('loadedmetadata', pendingSeek);
+  pendingSeek = null;
+};
+bus.subscribeToModule('SHENORA.MEDIA', (n) => {
   const p = n.payload ?? {};
   switch (n.type) {
     case 'PLAYER_LOAD':
+      cancelPendingSeek();
       shownState = undefined;   // load() pauses with no `pause` event
       forgetHold();
       vid.src = p.uri ?? '';
@@ -713,7 +751,8 @@ playerCommand = (n) => {
       if (p.startAt > 0) {
         // `loadedmetadata` is the earliest point currentTime is settable — before it the assignment is
         // silently dropped and the item starts at zero.
-        vid.addEventListener('loadedmetadata', () => { vid.currentTime = p.startAt; }, { once: true });
+        pendingSeek = () => { pendingSeek = null; vid.currentTime = p.startAt; };
+        vid.addEventListener('loadedmetadata', pendingSeek, { once: true });
       }
       break;
     // ⚠ A refusal is REPORTED, never swallowed: returning to the foreground is not a user gesture, and if
@@ -729,6 +768,7 @@ playerCommand = (n) => {
     case 'PLAYER_SEEK': vid.currentTime = p.position ?? 0; break;
     case 'PLAYER_RATE': vid.playbackRate = p.rate ?? 1; break;
     case 'PLAYER_UNLOAD':
+      cancelPendingSeek();
       forgetHold();
       vid.pause();
       vid.removeAttribute('src');
@@ -738,7 +778,7 @@ playerCommand = (n) => {
       reportPlayer('Empty');
       break;
   }
-};
+});
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
@@ -800,7 +840,7 @@ document.getElementById('mwhere').onclick = () => {
 
 // The handshake. Until this lands the host BUFFERS notifications rather than dropping them, which
 // is why the tick events that fired before this point still arrive.
-log('t', `channel: ${channelSource}`);
+log('t', `client: SHIPPED @shenora/react bridge (host found=${bridge.isAvailable})`);
 
 // ── The SEGMENT route's page half, defined HERE rather than injected ───────────────────────────────
 //
@@ -1190,30 +1230,22 @@ requestAnimationFrame(recheck);
 setTimeout(recheck, 250);
 
 log('t', 'page loaded — sending handshake');
-post('SHENORA', 'READY', { client: 'maui-sample' });
+// Its answer is what the shell is and can do, so a real page renders its title bar and drop zones from DATA
+// rather than from a platform check. This log line stands in for that; the desktop sample does the real version
+// in App.tsx, and the two answers to the SAME handshake are `maui · [filePicker]` here against `winforms ·
+// [windowChrome, dropZones, filePicker, folderPicker, savePicker, secondaryWindows, tray]` there.
+bridge.notifyReady({ client: 'maui-sample' }).then((shell) => {
+  const capabilities = shell?.capabilities ?? [];
+  log('t', `shell: ${shell?.name ?? '(said nothing)'} · capabilities: [${capabilities.join(', ')}]`);
+  probeOrientation(capabilities);
+  findInherited();
+}, (error) => log('err', `handshake failed: ${describe(error)}`));
 
 // Take the back gesture. ⚠ Sent unconditionally rather than after reading the handshake's capability
 // list: on a shell with no back gesture nothing is ever raised, so the cost of asking is zero, while
 // waiting for the reply first is a window in which a press would quit the app. The kit's own
 // `useBackNavigation` makes the same choice for the same reason.
-post('SHENORA.BACK', 'INTERCEPT', { enabled: true });
-
-// The handshake's reply carries what the shell can do, so a real page renders its title bar and
-// drop zones from DATA rather than from a platform check. This log line stands in for that; the
-// desktop sample does the real version in App.tsx, and the two answers to the SAME handshake are
-// `maui · [filePicker]` here against `winforms · [windowChrome, dropZones, filePicker,
-// folderPicker, savePicker, secondaryWindows, tray]` there.
-window.addEventListener('HybridWebViewMessageReceived', function shellProbe(e) {
-  try {
-    const msg = JSON.parse(e.detail.message);
-    if (msg.category === 'ipc' && msg.id === 'c1' && msg.data) {
-      const capabilities = msg.data.capabilities ?? [];
-      log('t', `shell: ${msg.data.name} · capabilities: [${capabilities.join(', ')}]`);
-      window.removeEventListener('HybridWebViewMessageReceived', shellProbe);
-      probeOrientation(capabilities);
-    }
-  } catch { /* not ours */ }
-});
+request('SHENORA.BACK', 'INTERCEPT', { enabled: true });
 
 /**
  * THE ORIENTATION PROBE — the only thing that makes the lock observable without a human watching the
@@ -1231,7 +1263,7 @@ function probeOrientation(capabilities) {
     return;
   }
   const before = shape();
-  post('SHENORA.ORIENTATION', 'LOCK', { orientation: 'landscape' });
+  request('SHENORA.ORIENTATION', 'LOCK', { orientation: 'landscape' });
   // The rotation is a platform animation, so give it a beat before reading — and read TWICE, because
   // "it never rotated" and "we looked too early" produce the same number.
   window.setTimeout(() => {
@@ -1239,7 +1271,7 @@ function probeOrientation(capabilities) {
     // verdict is written — the unlock below can rotate it back before this line is logged.
     const wide = window.innerWidth > window.innerHeight;
     const locked = shape();
-    post('SHENORA.ORIENTATION', 'UNLOCK');
+    request('SHENORA.ORIENTATION', 'UNLOCK');
     window.setTimeout(() => {
       const released = shape();
       // ⚠ A SECOND reading, several seconds later. "Unlock" hands the decision back to the platform —

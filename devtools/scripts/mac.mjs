@@ -482,14 +482,17 @@ function simulatorRid(cfg) {
 }
 
 // The npm package is a BUILD ARTIFACT and `dist/` is gitignored, so pushing the branch does not
-// carry it. Without this the sample silently falls back to its inline transport and logs
-// "INLINE fallback" — which is the sample behaving as designed, and a WEAKER proof than the Android
-// run, where `dev.mjs verify` had already built dist/ on the same machine. Seen on the first iOS run.
-// Skipped, with a reason, when the Mac has no node rather than failing the whole build over it.
+// carry it. The sample's page has no other client, so without one the app installs, starts and answers
+// nothing: this stops first. On a Mac with no npm a dist/ left there is used, and said to be old.
 function buildClientPackage(cfg) {
   const hasNode = ssh(cfg, 'command -v npm >/dev/null 2>&1 && echo YES || echo NO');
   if (!(hasNode.stdout ?? '').trim().startsWith('YES')) {
-    console.log('mac: no npm on the Mac — skipping the client build; the page will use its inline transport.');
+    const built = ssh(cfg, `test -f ~/${cfg.work}/src/Shenora.React/dist/bridge.js && echo YES || echo NO`);
+    if (!(built.stdout ?? '').trim().startsWith('YES')) {
+      console.error('mac: no npm on the Mac and no built @shenora/react there — the sample\'s page would have no client. Install Node on the Mac.');
+      process.exit(1);
+    }
+    console.log('mac: no npm on the Mac — using the @shenora/react built there earlier, which may be older than this branch.');
     return;
   }
   console.log('mac: building @shenora/react so the sample uses the SHIPPED transport…');
@@ -498,7 +501,8 @@ function buildClientPackage(cfg) {
     npm install --no-audit --no-fund --silent
     npm run build 2>&1 | tail -5`);
   if (r.status !== 0) {
-    console.log(`mac: client build failed — continuing with the inline fallback.\n${(r.stderr ?? r.stdout ?? '').trim().split('\n').slice(-5).join('\n')}`);
+    console.error(`mac: the client build failed, and the sample's page has no other client.\n${(r.stderr || r.stdout || '').trim().split('\n').slice(-5).join('\n')}`);
+    process.exit(r.status ?? 1);
   }
 }
 

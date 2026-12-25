@@ -395,7 +395,9 @@ Shenora.slnx
     │                                            two MissionChains whose staging steps overlap and
     │                                            whose file landings go through one IFileUpdateQueue
     │                                            partition (proven live 2026-08-02 — both staged at
-    │                                            the same millisecond, both landed through the queue)
+    │                                            the same millisecond, both landed through the queue).
+    │                                            StreamModule and RenderProbe are the app's half of the
+    │                                            session demos, over whichever shell's browsers
     ├── Shenora.Sample.Web      Vite + React    — consumes @shenora/react (file:); two pages: index.html
     │                                            (port 3900, into the desktop sample's wwwroot) and, under
     │                                            `--mode chromium`, chromium.html (port 3901, into the
@@ -403,7 +405,8 @@ Shenora.slnx
     │                                            bar (WindowCommands + useWindowMaximized), notifyReady,
     │                                            useShenoraQuery echo, useShenoraEvent tick, useDropZone
     │                                            target, secondary-window controls, dev interceptor
-    │                                            (the e2e subject)
+    │                                            (the e2e subject). Both pages: StopPanel, one slow request
+    │                                            stopped from the page (useShenoraInvoke)
     └── Shenora.Sample.Maui     net10.0-android — the MOBILE e2e subject, and the only one a device claim
                                 +net10.0-ios     may cite: it hosts the same portable logic over the MAUI
                                                  shells and carries the on-device probes (media, codecs,

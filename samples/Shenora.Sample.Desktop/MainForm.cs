@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Shenora;
 using Shenora.Windows;
 using WebView2Control = Microsoft.Web.WebView2.WinForms.WebView2;
@@ -6,6 +5,7 @@ using Shenora.Core.Events;
 using Shenora.Core.Sessions;
 using Shenora.Core.Shell;
 using Shenora.Core.Ipc;
+using Shenora.Sample.Logic;
 
 namespace Shenora.Sample.Desktop;
 
@@ -30,10 +30,7 @@ public sealed class MainForm : OptimizedForm
     private readonly TrayIcon _tray;
     private readonly RenderSessionPool _renderPool;
 
-    // The streaming session and its frame pump are the SAMPLE's state, not the kit's: one
-    // at a time here purely to keep the seam test small (the kit imposes no such limit).
-    private StreamingSession? _stream;
-    private Task? _streamPump;
+    private readonly StreamModule _streams;
     private readonly System.Windows.Forms.Timer _tickTimer;
     private int _tickCount;
 
@@ -143,173 +140,42 @@ public sealed class MainForm : OptimizedForm
             }));
             dispatcher.MapModule(new DropZoneModule(_dropZones));
 
-            // The route-builder shape (SampleModule shows the ModuleBase shape): lease a pooled
-            // off-screen session, render the requested page, and prove its JS ran (title + HTML
-            // length come from the LIVE DOM, not the response bytes) — the e2e drives this.
-            dispatcher.MapModule("RENDER", routes => routes.RouteAsync("PROBE", async (request, ct) =>
-            {
-                var url = PayloadHelper.GetRequiredValue<string>(request.Payload, "url");
-                // Bound the lease: with Capacity 2, two wedged sessions would otherwise hang every
-                // later PROBE request forever with no response. A real queue wait is fine; an
-                // indefinite one is a structured RENDER_BUSY.
-                using var leaseTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-                RenderSession session;
-                try { session = await _renderPool.LeaseAsync(leaseTimeout.Token); }
-                catch (OperationCanceledException) { throw new ShenoraException("RENDER_BUSY", "url", url); }
-                await using (session)
-                {
-                    try
-                    {
-                        await session.NavigateAsync(url);
-                    }
-                    catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
-                    {
-                        // The guard (or the http/https gate) refused the data-driven URL — cross
-                        // the bridge as a structured error, not as leaked exception text.
-                        throw new ShenoraException("RENDER_REFUSED", "url", url);
-                    }
-                    var html = await session.GetHtmlAsync() ?? "";
-                    var titleJson = await session.ExecuteScriptAsync("document.title") ?? "\"\"";
-                    return new { Length = html.Length, Title = JsonSerializer.Deserialize<string>(titleJson) };
-                }
-            }));
+            dispatcher.MapRenderProbe(_renderPool);
 
             // ── P5.5 H9.5: the SEAM TEST for StreamingSession ────────────────────────────────────
-            // The kit ships an off-screen browser that streams frames and takes synthetic input. It
-            // ships NO transport, NO viewer and no opinion about what that is for. So the sample
-            // builds the product — here, a co-browse pane — the same way the RENDER route above
-            // builds a render service over the pool.
-            //
-            // If any of this needed an `internal`, the seam would be wrong (D21). It does not: every
-            // call below is public API. The transport being the interesting part is the point —
-            // frames are BINARY and this bridge is JSON, so the app base64s them into notifications.
-            // A server-backed profile would push the same bytes down a WebSocket instead, and the
-            // session would not know the difference.
-            dispatcher.MapModule("STREAM", routes => routes
-                .RouteAsync("START", async (request, ct) =>
-                {
-                    var url = PayloadHelper.GetRequiredValue<string>(request.Payload, "url");
-                    if (_stream is not null) throw new ShenoraException("STREAM_ALREADY_RUNNING");
-
-                    var session = await StreamingSession.StartAsync(new StreamingSessionOptions
-                    {
-                        Host = sessionHost,
-                        Browser = new WebView2SessionBrowserOptions
-                        {
-                            ProfileDirectory = Path.Combine(paths.DataArea("sessions"), "stream"),
-                            KeepAliveInBackground = true, // off-screen, but it must keep painting
-                            // E1, and this is the demo that FOUND it: with the navigation guard fixed
-                            // the session navigated happily to the packaged app's own virtual host and
-                            // then rendered WebView2's "can't reach this page", because a session
-                            // browser's environment carries none of the shell's serving. Passing the
-                            // shell's own pair through is the whole adopter recipe — note it is the
-                            // SAME provider instance, so the session's requests hit a warm cache.
-                            VirtualHost = hostOptions.VirtualHost,
-                            ResourceProvider = hostOptions.ResourceProvider,
-                            // A blocking policy AND the app's own bundle on one session — the
-                            // combination, because it takes a DIFFERENT code path: with a filter the
-                            // host intercepts every request ("*") rather than just the bundle prefix,
-                            // and the filter is consulted FIRST. So this doubles as the test that a
-                            // sane policy stays QUIET on the app's own origin: block cross-host
-                            // subresources, which is the shape an adopter actually writes. If the
-                            // order or the wide registration were wrong, the pane would go blank.
-                            RequestFilter = (request, page) =>
-                                page is not null
-                                && !string.Equals(request.Host, page.Host, StringComparison.OrdinalIgnoreCase),
-                        },
-                        // Allow the app's OWN origin, whichever it is — loopback while the dev server
-                        // is serving, the virtual host once packaged. `IsLoopback` alone was the bug:
-                        // it silently made this demo dev-only, and `dev.mjs sample` runs PACKAGED by
-                        // default, so the button answered STREAM_REFUSED with no reason anywhere.
-                        // An adopter copying this guard would inherit exactly that.
-                        NavigationGuard = (uri, _) =>
-                            Task.FromResult(uri.IsLoopback || uri.Host == "sample.local"),
-                        // The lifecycle hook the app plugs into: tell the page WHY the stream
-                        // stopped, so a crash and a deliberate STOP look different in the UI.
-                        // It must also CLEAR our handle — a dead renderer ends the session without
-                        // anyone calling STOP, and leaving `_stream` set would make every later
-                        // START answer STREAM_ALREADY_RUNNING for the rest of the process.
-                        OnEnded = ended =>
-                        {
-                            // 🔴 DISPOSE, don't just forget. Clearing the handle alone leaked the whole
-                            // session on a renderer death: a real off-screen window and a browser process
-                            // holding the profile lock, for the rest of the app's life, with nothing left
-                            // pointing at either. Nobody calls STOP in that path — that is the point of
-                            // this hook — so this is the only place the teardown can happen.
-                            var dying = _stream;
-                            _stream = null;
-                            if (dying is not null) _ = dying.DisposeAsync();
-                            _ = eventBus.EmitAsync("STREAM", "ENDED",
-                                new { Reason = ended.Reason.ToString(), ended.Detail });
-                        },
-                    });
-
-                    try
-                    {
-                        await session.Controller.NavigateAsync(url);
-                    }
-                    catch (Exception ex)
-                    {
-                        // The guard refused the URL (or navigation failed) AFTER a browser was
-                        // already live. Without this the session leaks: a real off-screen window and
-                        // a browser process holding the profile lock, with no handle left to reach it.
-                        await session.DisposeAsync();
-                        // LOG THE CAUSE HOST-SIDE. This catch used to be a bare `catch` that threw
-                        // STREAM_REFUSED and dropped `ex` on the floor, so the page showed a code
-                        // with no reason and the host log said nothing at all — the failure was
-                        // undiagnosable from either end. Raw exception text still must not cross the
-                        // wire (ipc-contracts), so the detail goes here and the page gets the code.
-                        Console.WriteLine($"[sample] STREAM/START failed for '{url}': {ex}");
-                        throw new ShenoraException("STREAM_REFUSED", "url", url);
-                    }
-
-                    _stream = session;
-                    // The app owns the pump. Frames out as base64 notifications; the channel
-                    // completing (dispose OR renderer death) ends the loop on its own. The try/catch
-                    // is not decoration: a fault in here would otherwise surface only as an
-                    // UNOBSERVED task exception, long after the fact and with no route to the page.
-                    _streamPump = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            await foreach (var frame in session.Frames.ReadAllAsync())
-                                await eventBus.EmitAsync("STREAM", "FRAME", new
-                                {
-                                    Bytes = Convert.ToBase64String(frame.Bytes),
-                                    // The viewer needs the MIME to build its data: URL — which is the
-                                    // reason the format travels WITH the frame rather than only in the
-                                    // options the page never sees.
-                                    Format = frame.Format.ToString().ToLowerInvariant(),
-                                    frame.Width,
-                                    frame.Height,
-                                });
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"[sample] stream pump stopped: {ex}");
-                        }
-                    });
-                    return new { Started = true };
-                })
-                .RouteAsync("INPUT", async (request, ct) =>
-                {
-                    if (_stream is null) throw new ShenoraException("STREAM_NOT_RUNNING");
-                    // The client speaks the kit's legacy wire shape here ON PURPOSE: it exercises
-                    // the documented adoption shim, which is the migration path a real consumer
-                    // takes. A greenfield app would build SessionInput records directly.
-                    var json = PayloadHelper.GetRequiredValue<string>(request.Payload, "input");
-                    if (!SessionInput.TryParseLegacyJson(json, out var input))
-                        throw new ShenoraException("STREAM_BAD_INPUT");
-                    await _stream.DispatchAsync(input!);
-                    return null;
-                })
-                .RouteAsync("STOP", async (_, ct) =>
-                {
-                    var session = _stream;
-                    _stream = null;
-                    if (session is not null) await session.DisposeAsync();
-                    return new { Stopped = true };
-                }));
+            // The routes are portable app logic (StreamModule); what only this shell can say is here: its browser,
+            // its profile, its bundle and where a stream may go.
+            _streams = new StreamModule(sessionHost, new WebView2SessionBrowserOptions
+            {
+                ProfileDirectory = Path.Combine(paths.DataArea("sessions"), "stream"),
+                KeepAliveInBackground = true, // off-screen, but it must keep painting
+                // E1, and this is the demo that FOUND it: with the navigation guard fixed
+                // the session navigated happily to the packaged app's own virtual host and
+                // then rendered WebView2's "can't reach this page", because a session
+                // browser's environment carries none of the shell's serving. Passing the
+                // shell's own pair through is the whole adopter recipe — note it is the
+                // SAME provider instance, so the session's requests hit a warm cache.
+                VirtualHost = hostOptions.VirtualHost,
+                ResourceProvider = hostOptions.ResourceProvider,
+                // A blocking policy AND the app's own bundle on one session — the
+                // combination, because it takes a DIFFERENT code path: with a filter the
+                // host intercepts every request ("*") rather than just the bundle prefix,
+                // and the filter is consulted FIRST. So this doubles as the test that a
+                // sane policy stays QUIET on the app's own origin: block cross-host
+                // subresources, which is the shape an adopter actually writes. If the
+                // order or the wide registration were wrong, the pane would go blank.
+                RequestFilter = (request, page) =>
+                    page is not null
+                    && !string.Equals(request.Host, page.Host, StringComparison.OrdinalIgnoreCase),
+            },
+            // Allow the app's OWN origin, whichever it is — loopback while the dev server
+            // is serving, the virtual host once packaged. `IsLoopback` alone was the bug:
+            // it silently made this demo dev-only, and `dev.mjs sample` runs PACKAGED by
+            // default, so the button answered STREAM_REFUSED with no reason anywhere.
+            // An adopter copying this guard would inherit exactly that.
+            (uri, _) => Task.FromResult(uri.IsLoopback || uri.Host == "sample.local"),
+            eventBus, AppCallback.Logger(Console.WriteLine));
+            dispatcher.MapModule(_streams);
         }
 
         // Construct the bridge BEFORE InitializeAsync — bus buffering starts here, so events
@@ -340,30 +206,18 @@ public sealed class MainForm : OptimizedForm
             OnClientReady = readyRequest =>
             {
                 // No _dropZones.ClearAll() here any more: the kit clears zones on DOCUMENT CHANGE,
-                // which cannot race the page the way a handshake-time reset did. This is the same
-                // per-page-state reset the stream teardown below still has to do by hand.
+                // which cannot race the page the way a handshake-time reset did. The stream's reset
+                // is keyed the same way (ContentLoading, in OnLoadAsync).
                 _tickTimer.Start();
-                _ = RunResourceSeamProbesAsync();
+                if (LifecycleProbe.On) LifecycleProbe.Start(this, _webView, Path.Combine(paths.DataArea("sessions"), "stream"));
+                else _ = RunResourceSeamProbesAsync();
 
-                // A live stream belongs to the page that STARTED it, and the handshake means a new
-                // page just loaded — so tear it down here, exactly as the overlays above are.
-                //
-                // Found by RUNNING the sample: the viewer's React unmount cleanup is NOT enough,
-                // because effect cleanups DO NOT RUN on a full page reload (F5, a Vite HMR reload,
-                // a navigation) — the page simply goes away. The session kept streaming into a
-                // channel nobody read, and every later START answered STREAM_ALREADY_RUNNING for
-                // the rest of the process. The host is the only side that can observe a reload, via
-                // this handshake; the page can only report an in-page unmount.
-                //
                 // There used to be a CaptionButtonStateChanged handler here, pushing hot/pressed to
                 // the page as a CAPTION_BUTTON_STATE event so its CSS could render the affordance.
                 // P5.6's hybrid retired it: the window now CLIPS those pixels out of the WebView2 and
                 // paints the buttons itself (see CaptionButtonClip below), so anything the page drew
                 // there is invisible and the state is the window's own business. The kit keeps the
                 // callback for the un-clipped mode — a form whose caption strip no web view covers.
-                var orphan = _stream;
-                _stream = null;
-                if (orphan is not null) _ = orphan.DisposeAsync();
             },
         });
 
@@ -456,6 +310,15 @@ public sealed class MainForm : OptimizedForm
             // Attach after init (the core must exist), BEFORE Navigate — hooking after
             // navigation would lose the page's earliest messages.
             _bridge.Attach();
+            // A stream belongs to the page that STARTED it, and this is a new document.
+            //
+            // Found by RUNNING the sample: the viewer's React unmount cleanup is NOT enough,
+            // because effect cleanups DO NOT RUN on a full page reload (F5, a Vite HMR reload,
+            // a navigation) — the page simply goes away. The session kept streaming into a
+            // channel nobody read, and every later START answered STREAM_ALREADY_RUNNING for
+            // the rest of the process. Only the host can observe a reload; the page can only
+            // report an in-page unmount.
+            _webView.CoreWebView2.ContentLoading += (_, _) => _streams.PageGone();
             _webView.CoreWebView2.NavigationCompleted += (_, args) =>
             {
                 if (_splash.IsDisposed) return;
@@ -473,6 +336,10 @@ public sealed class MainForm : OptimizedForm
                 }
             };
             _host.Navigate();
+        }
+        catch (OperationCanceledException)
+        {
+            // The window was closed while WebView2 started: no failure, and nobody to show a box to.
         }
         catch (Exception ex)
         {
@@ -497,9 +364,7 @@ public sealed class MainForm : OptimizedForm
             // Fire-and-forget is right on the UI teardown path: DisposeAsync completes the frame
             // channel FIRST (so the pump below unwinds) and only then posts the UI cleanup, which a
             // stopped message loop may never run — awaiting it here could hang the close.
-            _ = _stream?.DisposeAsync();
-            _stream = null;
-            _streamPump = null;
+            _streams.PageGone();
         }
         base.Dispose(disposing);
     }

@@ -76,6 +76,18 @@ serving, or session code (incl. the P5 sessions package) so a refactor doesn't u
   is single-threaded by construction. Cache the IN-FLIGHT task, not just the result — `WaitAsync`
   abandons the *await*, never `CreateAsync`, so without that a retry against a locked profile
   spawns a SECOND browser process onto the lock the timeout's own message blames.
+- **A closed session's browser process holds its profile for 0.3 to 1 s more, and the profile may be opened again meanwhile.**
+  Measured on WebView2 with the same options: such a start mostly gets a new process and takes about 1 s (once 5 s, on a busy
+  machine), where one that still gets the old process takes 0.3 s; none failed, so the kit does not wait for the old process
+  first. ⚠ **With OTHER browser arguments every such start failed** (`0x8007139F` from the controller, 6 of 6: a silent
+  session, then a revealed one), so `SessionBrowser.InitializeAsync` asks again until the old process has gone. A wipe in that
+  time is refused too (`ClearProfileAsync` waits). `EBWebView/lockfile` in the profile exists for as long as a process holds it (`dev.mjs desktop-lifecycle`).
+- 🔴 **The browser process is made SUSPENDED, and a thread of OUR process lets it run.** Applies to anything that starts a WebView2:
+  pair `BrowserStarts.Began` with `Finished`, or an app that ends in between leaves a `msedgewebview2.exe` for good. ⚠ It does not
+  show on an executable the machine has already run (0 of 30), only on a new one (40 of 40): test with a copy whose bytes differ.
+- **A control that goes while its core is being made is a cancellation, and WebView2 says so inside the control's own `Dispose`**,
+  before `IsDisposed` or `Disposing` is set: `E_ABORT` is the mark, not the control's state. `WebViewHost.InitializeAsync` turns
+  every such end into an `OperationCanceledException`.
 - **Never cache a FAULTED environment task.** `??=` caches a faulted `Task` as happily as a good one,
   so ONE transient failure (a profile lock, a runtime update mid-launch) became terminal for the whole
   process — including the retry the init-timeout's own message asks for. Reuse only "in flight or ran

@@ -6,6 +6,7 @@ using Shenora.Modules.Media;
 using Shenora.Core.Events;
 using Shenora.Core.Shell;
 using Shenora.Core.Ipc;
+using Shenora.Sample.Logic;
 
 namespace Shenora.Sample.Maui;
 
@@ -24,6 +25,9 @@ public sealed class MainPage : ContentPage
 	private readonly MediaSurfaceView _mediaSurface;
 	private readonly MediaRangeProbe _media = new(MauiProgram.Log);
 	private MobileIpcBridge? _bridge;
+
+	/// <summary>The page's tick. ⚠ Ended on unload: the bus outlives this page, and a second page would hear both.</summary>
+	private Heartbeat? _heartbeat;
 
 	/// <summary>The opt-in document-from-disk route, or null when this launch did not ask for one.</summary>
 	private IDisposable? _documentFromDisk;
@@ -260,6 +264,21 @@ public sealed class MainPage : ContentPage
 		_bridge.Attach();
 		MauiProgram.Log("bridge attached — waiting for the page handshake");
 
+		// 🔴 THE CONTROL for where a request runs. The kit hands the page's messages to the UI thread because Android raises
+		// them off it, which is a claim about the PLATFORM that only a run keeps honest. This line says what the platform
+		// did, and UI_STATE's `onUiThread` what the kit made of it.
+		EventHandler<HybridWebViewRawMessageReceivedEventArgs>? raised = null;
+		raised = (_, _) =>
+		{
+			_webView.RawMessageReceived -= raised;
+			MauiProgram.Log($"IPC-THREAD: the platform raised this page's first message on the UI thread: {MainThread.IsMainThread}");
+		};
+		_webView.RawMessageReceived += raised;
+
+		// A heartbeat on the bus, so the NOTIFICATION direction is visible on screen rather than
+		// merely wired: the desktop sample proves the same path with its 1 Hz tick source.
+		_heartbeat = new Heartbeat(services.GetRequiredService<IEventBus>(), PortableSampleModule.Module, TimeSpan.FromSeconds(2));
+
 		// The other half of `AddShenoraBackNavigation` in MauiProgram: the coordinator DECIDES, this
 		// RAISES. Constructed here rather than in the page constructor because it needs a live activity,
 		// which does not exist that early — and Attach() is idempotent, so a recreation re-attaches by
@@ -371,6 +390,14 @@ public sealed class MainPage : ContentPage
 			// Said out loud, because a shell with no native player is a legitimate configuration and silence
 			// here would read exactly like a transfer that ran and did nothing (D63).
 			MauiProgram.Log("background transfer: NOT wired — this shell registers no native player");
+		}
+
+		// The suite below plays, converts and reloads for minutes, and writes the device's clipboard. A run about the page
+		// and its requests turns it off, or it reloads the page under the very request being watched.
+		if (LaunchSwitch.Read("probes", MauiProgram.Log) == "off")
+		{
+			MauiProgram.Log("PROBES: off for this launch — the page and its IPC run, and nothing else");
+			return;
 		}
 
 		// Stage the media clips out of the app package. Fire-and-forget with a GUARD, never a bare
@@ -780,18 +807,6 @@ public sealed class MainPage : ContentPage
 				catch (Exception ex) { MauiProgram.Log($"[ACTIVITY] probe threw: {ex}"); }
 			});
 		}
-
-		// A heartbeat on the bus, so the NOTIFICATION direction is visible on screen rather than
-		// merely wired: the desktop sample proves the same path with its 1 Hz tick source.
-		_ = Task.Run(async () =>
-		{
-			var bus = services.GetRequiredService<IEventBus>();
-			for (var tick = 1; ; tick++)
-			{
-				await Task.Delay(TimeSpan.FromSeconds(2));
-				bus.Emit("SAMPLE_LOGIC", "TICK", new { tick, at = DateTime.UtcNow.ToString("HH:mm:ss") });
-			}
-		});
 	}
 
 
@@ -1067,6 +1082,8 @@ public sealed class MainPage : ContentPage
 		_lifecycle?.Dispose();
 		_lifecycle = null;
 		_safeArea.Dispose();
+		_heartbeat?.Dispose();
+		_heartbeat = null;
 		_bridge?.Dispose();
 		_bridge = null;
 	}

@@ -39,6 +39,17 @@ the alternative was believed and turned out wrong.
     as a kit defect. **Deploy with `dev.mjs android deploy --device <serial>`**, and if a capability or a
     route is missing, suspect the artifact before the code.
 
+- **An AVD run that needs no window and shares nothing:** `emulator -avd <name> -read-only -no-window -no-audio -no-snapshot
+  -gpu host -cores 2 -memory 3072 -ports 5600,5601`, with `ANDROID_ADB_SERVER_PORT` set to a port of your own for the
+  emulator and every `adb` call, so another session's build does not see the device. About 50 s to boot and 50–60 s to install
+  the sample (2026-12-24, other builds running).
+  - ⚠ **Give `adb install` minutes, and stop unless it says `Success`.** Cut off at 90 s it printed nothing, and the next
+    failure was "no page to attach to", which reads as the app's.
+  - ⚠ `-read-only` discards what the guest writes, but small files in the AVD's own folder still change
+    (`emu-launch-params.txt`, `bootcompleted.ini`).
+  - ⚠ The process outlives its `emulator.exe`: its own log names the pid (`detection is enabled for process: N`). Wait for that one
+    to go before calling the machine clean, because a running emulator refuses Windows clipboard writes (below).
+
 - 🔴 **THIS EMULATOR GIVES EACH APP ITS OWN VIRTUAL DISPLAY, SO STARTING ANOTHER APP DOES NOT BACKGROUND
   YOURS — and the obvious control reads the WRONG DISPLAY.** Measured 2026-08-23 on MuMu instance 0
   (API 32): the sample sat alone on `Display #43`, the launcher and Settings on `Display #0`, and with
@@ -165,9 +176,10 @@ the alternative was believed and turned out wrong.
   the next harness you write in a different file.** Adding a second device loop? Re-read the first
   one's traps deliberately.
 - **A build artifact does not travel with `git push`.** `dist/` is gitignored, so a remote build host
-  has no `@shenora/react` and the sample silently falls back to its hand-written inline transport —
-  running, looking correct, and proving less than the run it is being compared against. Build the
-  client package ON the build host, and make the page SAY which transport it used.
+  has no `@shenora/react`. Build the client package ON the build host, and stop when that fails. ⚠ **Give the page no
+  stand-in for it.** The sample had one, a hand-written transport behind a `catch`: it ran, looked correct, and
+  hid that the shipped client was missing from the app. It logs `NO CLIENT` and stops now, and
+  `MauiSampleClientTests` follows the page's imports.
 - **iOS pairs the workload to an exact Xcode, and clearing that takes two flags.**
   `ValidateXcodeVersion=false` clears the up-front gate (an EQUALITY check on major.minor — a NEWER
   Xcode is refused too); `MtouchLink=SdkOnly` clears MT0180 from the ILLink **Setup** step, which
@@ -444,8 +456,8 @@ identical to a widget that failed. Two more things measured the hard way:
   EXACTLY LIKE THE PLATFORM DOING IT.** `CheckReloadAsync` reloads the page and `CheckUiPlaybackAsync`
   drives the `<video>` — and **a page reload cannot be told apart from the OS cutting playback off**, since
   both send the value back to zero. Two background-audio runs read as hard ~76 s and ~87 s ceilings that
-  way; waiting for the suite to go quiet first raised it past 319 s with no ceiling found. **Confirm the
-  page log has stopped before you start timing.**
+  way; waiting for the suite to go quiet first raised it past 319 s with no ceiling found. **Launch with the
+  `probes` switch `off`** (`LaunchSwitch` in the sample has both triggers), and confirm the log says `PROBES: off`.
 - 🔴 **AND CHECK THE FIXTURE CANNOT BE THE ANSWER.** The same measurement played a 60 s clip ONCE, so no
   run could report survival past 60 s — 43 s and 16 s both sat under that ceiling and read as real limits
   for months. **If your longest possible reading is close to your reading, you measured the fixture.**

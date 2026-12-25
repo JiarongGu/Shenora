@@ -28,6 +28,14 @@ page they host) and `Shenora.Sample.Logic`. The three .NET projects other than t
 
 ## Checks
 
-- `node devtools/dev.mjs verify` builds every sample and type-checks `Shenora.Sample.Web`.
+- `node devtools/dev.mjs verify` builds every sample, type-checks `Shenora.Sample.Web` and runs its page tests
+  (`dev.mjs test npm`, over the built client). The host half of a sample's feature goes in `Shenora.Sample.Logic`, where
+  `tests/Shenora.Tests/Samples/` can drive it with the kit's fakes; in `MainForm` it runs only with a window up.
+- `node devtools/dev.mjs desktop-lifecycle [webview2|chromium]` runs both desktop samples' streams and stop panel on the real
+  engines (`LifecycleSteps`, and each sample's `LifecycleProbe`): after a change to `StreamModule`, `StreamViewer`, `StopPanel`,
+  `RenderRow`, `MainForm`'s or `SessionDemo`'s wiring, or the kit's sessions.
+- The mobile sample's page has no build step, so `Shenora.Sample.Web/src/mobilePage.test.ts` runs its real `index.html` in jsdom over
+  the built client: after a change to that page, `npx vitest run src/mobilePage.test.ts` there. What a launch is told from
+  outside (`probes`, `doc-from-disk`) goes through `LaunchSwitch`.
 - `node devtools/dev.mjs sample` runs the desktop sample; `dev.mjs android|mac` drive the devices. They
   need a display or a device, so they are not in the declared safe work.

@@ -52,24 +52,10 @@ public static class HandlerReleaseProbe
     /// </summary>
     public static bool ReleasesHandler => Mode(_ => { }) != "navigate-keep";
 
-    private static string SwitchFile => Path.Combine(FileSystem.CacheDirectory, "handler-release");
+    private static string SwitchFile => LaunchSwitch.FileOf("handler-release");
 
-    /// <summary>
-    /// The launch's mode, or null. 🔴 TWO TRIGGERS, and the reason is <c>PageProbe.ServeDocumentFromDisk</c>'s:
-    /// <c>simctl</c> passes an environment variable to the app it launches and <c>adb</c> has no equivalent, so
-    /// an env-var-only switch would make this iOS-only. A FILE works on both.
-    /// </summary>
-    private static string? Mode(Action<string> log)
-    {
-        var mode = Environment.GetEnvironmentVariable("SHENORA_SAMPLE_HANDLER_RELEASE");
-        if (!string.IsNullOrWhiteSpace(mode)) return mode.Trim();
-        try { return File.Exists(SwitchFile) ? File.ReadAllText(SwitchFile).Trim() : null; }
-        catch (Exception ex)
-        {
-            log($"HANDLER: could not read {SwitchFile} ({ex.GetType().Name})");
-            return null;
-        }
-    }
+    /// <summary>The launch's mode, or null (<see cref="LaunchSwitch"/>).</summary>
+    private static string? Mode(Action<string> log) => LaunchSwitch.Read("handler-release", log);
 
     /// <summary>
     /// Evaluate, but never wait for ever.

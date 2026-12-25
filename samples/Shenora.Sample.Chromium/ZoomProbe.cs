@@ -54,9 +54,9 @@ internal static class ZoomProbe
         const tick = () => { const s = state(); if (s !== last) { last = s; say('state', s); } };
         tick(); setInterval(tick, 150);
         if (mode === 'zoom') {
-          // Capture and passive, on the window: it hears a wheel the guard's own capture listener (registered first) cancelled
-          // as defaultPrevented, and cannot cancel one itself.
-          addEventListener('wheel', e => say('wheel', 'ctrl=' + (+e.ctrlKey) + ' dy=' + e.deltaY + ' prevented=' + (+e.defaultPrevented)), { capture: true, passive: true });
+          // Passive, so it cannot cancel a wheel itself; and whether one was cancelled is read once every listener has had it. The guard's
+          // is the first of them only where its script came before the page's, which on a first page loaded from a fast disk it does not.
+          addEventListener('wheel', e => setTimeout(() => say('wheel', 'ctrl=' + (+e.ctrlKey) + ' dy=' + e.deltaY + ' prevented=' + (+e.defaultPrevented))), { capture: true, passive: true });
           for (const type of ['keydown', 'keypress', 'keyup'])
             addEventListener(type, e => say(type, 'key=' + e.key + ' code=' + e.code + ' ctrl=' + (+e.ctrlKey) + ' keyCode=' + e.keyCode + ' charCode=' + e.charCode), true);
           addEventListener('focus', () => say('focus', 'window'));

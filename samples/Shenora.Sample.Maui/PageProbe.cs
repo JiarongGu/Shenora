@@ -937,17 +937,8 @@ internal static class PageProbe
 		ArgumentNullException.ThrowIfNull(interceptor);
 		ArgumentNullException.ThrowIfNull(log);
 
-		// 🔴 TWO TRIGGERS, BECAUSE ONE OF THEM ONLY WORKS ON ONE SHELL. `simctl` passes an environment
-		// variable to the app it launches; `adb` has no equivalent, so an env-var-only switch made this
-		// probe iOS-only — which is exactly the half that needed proving least. A FILE the probe looks for
-		// works on both, and on Android is one `run-as` away.
-		var mode = Environment.GetEnvironmentVariable("SHENORA_SAMPLE_DOC_FROM_DISK");
-		var switchFile = Path.Combine(FileSystem.CacheDirectory, "doc-from-disk");
-		if (string.IsNullOrWhiteSpace(mode))
-		{
-			try { if (File.Exists(switchFile)) mode = File.ReadAllText(switchFile).Trim(); }
-			catch (Exception ex) { log($"DOC-DISK: could not read {switchFile} ({ex.GetType().Name})"); }
-		}
+		var mode = LaunchSwitch.Read("doc-from-disk", log);
+		var switchFile = LaunchSwitch.FileOf("doc-from-disk");
 
 		// 🔴 SAY WHAT IT SAW, ALWAYS. Returning silently makes "the probe was not asked" indistinguishable
 		// from "it was asked and the value never arrived" — and the second is the likely one, because the

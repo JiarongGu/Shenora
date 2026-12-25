@@ -744,6 +744,12 @@ and the `ChromiumView` one alike): the page's FIRST automatic download raised `M
 second. Allowed, both files were saved; declined, neither was written, and the download hook never ran for them. ⚠ An allow is
 kept in the profile's data folder: in later runs on the same profile no prompt was raised and both downloads were saved, whichever
 way the hook would have answered.
+`OnPageEnded` is the app's half of the reset the shell does for itself on a new document (CEF's `on_load_start`, when the renderer
+ends, before the browser is let go), once per page. Without it the sample's stream outlived the page that started it: after a reload,
+or the page's own renderer dying, every START answered `STREAM_ALREADY_RUNNING` (`dev.mjs desktop-lifecycle chromium`, 4 of its steps).
+**The end of the app is CEF's shutdown.** From the window's close to the loop ended and the app stopped took 0.05 to 0.1 s in every run; `cef_shutdown`
+then took 0.2 s on a quiet machine and up to 14 s with every core taken by other work, and the process up to 10 s more. A stream running, one stopped
+before the close and none ever opened were alike (5 interleaved runs of each), so what is open at the close is not what it waits for. A later launch waits for it, as the single instance is let go last.
 `OnDownloadProgress` (CEF's `on_download_updated`) was run the same way: the saved download reported `InProgress` several
 times with its bytes (18 of 18) and ended `Complete`; the one the hook cancelled reported `Canceled` with an empty path. ⚠ The
 first update of a download arrived before `OnDownloadStarting` ran, with no path yet, and the handler is given to CEF

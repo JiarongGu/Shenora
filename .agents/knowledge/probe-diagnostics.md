@@ -43,6 +43,18 @@ subsystem as broken, and each cost a day.
   composition's. So say WHICH — the media pipeline names whether a dropped stream had a codec seam supplied
   at all (D70), and `WhoHolds` returning empty means "cannot tell" rather than "nobody" (D32). ⚠ The tell
   that you have this bug: a report that is correct, actionable-looking, and points at code that is fine.
+- 🔴 **Asking for a crash is not a crash: time the app from the ENGINE's word that the renderer is gone.** `Page.crash` is
+  refused while a navigation is under way ("Page has pending navigations, not killing"), and a browser is listed before its
+  renderer runs, which then dies only once it has started (up to 6 s with three Chromium apps starting at once; about 1 s on
+  an idle WebView2). The lifecycle probe dropped the answer and timed from the asking, which is most likely why two runs on a
+  busy machine read as an app that lost the signal: a renderer held for 9 s gives the same line, and the app reported every
+  death that was measured. `LifecycleSteps.EndRendererAsync` waits for the engine.
+- ⚠ **A probe's click can come before the page's first frame, and Chromium drops it** without a word: the page is ready, visible and
+  hit-tests right, and the app never hears of it (11 of 37 starts of the Chromium sample on Linux; 0 of 37 with
+  `--allow-pre-commit-input`). Nobody can aim at a page that is not drawn, so it is the probe's to fix: pass that switch, or wait
+  for a frame. The tell is a first step that times out with no request in the log, and every later one passing.
+- ⚠ **Two runs named by the millisecond can be one folder.** Two apps started together shared a data folder that way, and one died of
+  a SIGTRAP that read as a renderer-crash defect. Name a run by its process id or its mode as well.
 - ⚠ **A Windows Chromium app that cannot find .NET puts a MODAL error dialog on the owner's screen and
   waits** (the kit's shim, for a GUI app). A probe that started one with a `DOTNET_ROOT` naming no runtime
   saw only a port that never answered, and no exit: the tell is a child with no log line and no exit code.
