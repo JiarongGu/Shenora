@@ -73,8 +73,8 @@ What `Shenora.Windows` has and the Chromium shell does not, inventoried from the
   shows only the wallpaper), which a person grants. Then: CJK through CoreText, the splash's rounded bottom corners
   against the window's, a click on the splash bringing its window forward, and a drag on the frameless strip (with no
   traffic lights, from its whole width: compiled, not run).
-- [ ] 🅿️ **The macOS starter and its screen, on a Mac (D103).** Written on Windows, never compiled: `dev.mjs cef-native --rid osx-arm64` (and `osx-x64`)
-  first, then the sample built with `ShenoraChromiumStartupScreen`. To measure: the screen up before the app's window and gone at it; ONE Dock icon,
+- [ ] 🅿️ **The macOS starter and its screen, on a Mac (D103).** Written on Windows; the release's macOS job has compiled it for both processors, and nobody has
+  run it. On a Mac: `dev.mjs cef-native --rid osx-arm64` (or `osx-x64`), then the sample built with `ShenoraChromiumStartupScreen`. To measure: the screen up before the app's window and gone at it; ONE Dock icon,
   which stops bouncing; a document and a URL opened from Finder reaching the app through the `exec`; the screen ending with an app that is killed;
   no zombie after the close; `codesign --verify --deep --strict` on a signed bundle; and the CEF helpers found while the process is `<App>.App`.
 - [ ] 🅿️ **The shim's screen on a person's desktop.** `dev.mjs chromium-startup-screen` reads its windows from outside; what a
@@ -82,8 +82,7 @@ What `Shenora.Windows` has and the Chromium shell does not, inventoried from the
 - [ ] 🅿️ **The Linux starter's screen on a person's desktop, and the CI-built starter.** Measured under openbox on Xvfb in WSL (up before the app's window, the box asked
   for, gone at the first window and not at the timeout, the status and the arguments passed on). Not seen: GNOME's or KDE's own session, a display scale other than 1 (the
   update launcher's X11 code scales by Xft.dpi, which Xvfb does not set), Wayland alone (it is drawn through XWayland, as CEF is), and linux-arm64, whose starter the
-  release builds with zig and nobody has run. The release job's own build of both RIDs (`chromium-helper-linux`) was rehearsed in WSL with its compiler, target and
-  headers in `/usr/include`; the job itself has not run since the starter came.
+  release builds with zig and nobody has run. The release's job (`chromium-helper-linux`) has built both RIDs on its runner.
 - [ ] 🅿️ **Whether a later launch's window takes the foreground on Linux and macOS.** Not observed: WSL's desktop and
   Xvfb enforce no focus-stealing prevention, so they cannot show it. On Linux a later launch could hand over its
   activation token (`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`) as Windows hands over the foreground; it needs a
@@ -241,11 +240,10 @@ Still uncovered:
   phone, and `ios deploy` on the build Mac, where `Shenora.iOS`' Swift is first compiled out of the package: add a note, see it
   listed, change the font size.
 
-- [ ] 🅿️ **The release workflow with its refusals, as a dry run.** `pack` now refuses a release whose natives carry no matching record,
-  the launcher jobs write theirs with `launcher --stage`, and the packages stay with the run: rehearsed in a copy of the tree on Windows,
-  with made-up macOS, win-arm64 and Linux launcher binaries, never on the runners. Run it with `dry_run: true`, then `pack --inspect` and
-  `consumer new --packages` its `packages` artifact (`docs/RELEASING.md`). `dev.mjs candidate` is as near as this machine comes: real natives for Windows and
-  Linux, and none of this tree for macOS.
+- [ ] 🅿️ **The release workflow with its refusals, as a dry run.** Its native jobs have run on the runners and delivered every part; its last job
+  stopped there at the gate, on a .NET 11 SDK (D108). What follows the gate has run here, in a clone, on those very parts: `pack` with its refusals, `pack --inspect`, and
+  `consumer new --packages` on Windows and Linux. On the runners nothing past the gate has, the trial login included. Run it with `dry_run: true`,
+  then `pack --inspect` and `consumer new --packages` its `packages` artifact (`docs/RELEASING.md`).
 - [ ] **A release that does not start** (D107): nothing goes back to the version before by itself, and a person has to install again. Decide whether the
   launcher should keep the version before until the app has said it started.
 
