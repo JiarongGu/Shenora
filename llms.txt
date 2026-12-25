@@ -27,6 +27,7 @@ Rules for writing an app on Shenora:
 
 - [README](https://raw.githubusercontent.com/JiarongGu/Shenora/main/README.md): what Shenora is, a quickstart, the package table and the status
 - [Getting started](https://raw.githubusercontent.com/JiarongGu/Shenora/main/docs/getting-started.md): a new app from nothing to a window with a typed IPC round trip, on WinForms + WebView2 or on the Chromium shell, then onto a phone
+- [A new app, file by file](https://raw.githubusercontent.com/JiarongGu/Shenora/main/docs/guides/new-app.md): every file of a small app on all the shells (Windows, macOS, Linux, Android, iOS), with the commands that build it
 - [The packages, one by one](https://raw.githubusercontent.com/JiarongGu/Shenora/main/docs/packages.md): how the package set is shaped, and the basics of each package: the host, the IPC stack, the Windows shell, the Chromium shell, the React client, building the page's bundle
 - [Mobile](https://raw.githubusercontent.com/JiarongGu/Shenora/main/docs/guides/mobile.md): the MAUI shells for Android and iOS, what transfers from the desktop and what does not
 - [Media](https://raw.githubusercontent.com/JiarongGu/Shenora/main/docs/guides/media.md): serving, probing, remuxing and converting media, the shell drawing the picture under the page, background playback

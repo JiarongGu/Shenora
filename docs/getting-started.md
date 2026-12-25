@@ -2,6 +2,9 @@
 
 A **new** app, from nothing to a window with a typed IPC round trip, then onto a phone.
 
+> **To have one running first**, copy [A new app, file by file](guides/new-app.md): every file of it, for each shell. This
+> page is the same ground piece by piece, with what each option does.
+
 > Bringing an **existing** WinForms + WebView2 app onto the kit instead? That is a different path and it
 > is staged so your app ships at every step: **[ADOPTION.md](ADOPTION.md)**.
 >
@@ -176,7 +179,8 @@ which Finder and `open` do not pass: `open --env DOTNET_ROOT=$HOME/.dotnet MyApp
 `<ShenoraChromiumPublishFolders>true</ShenoraChromiumPublishFolders>` makes `dotnet publish` three files and two
 folders: `MyApp.exe`, `MyApp.dll` and `chrome_elf.dll`, with Chromium in `engine\` and the app, and the runtime if it is
 self-contained, in `lib\` (D96). On Linux the same option leaves the one executable `MyApp` at the root, with Chromium and
-its helper in `engine/` and the app, and the runtime if it is self-contained, in `lib/`.
+its helper in `engine/` and the app, and the runtime if it is self-contained, in `lib/`. A release that updates itself, on
+Windows and Linux: [step 6 of the new app](guides/new-app.md#6-hand-it-out-and-update-it).
 
 **Development.** With `DOTNET_ENVIRONMENT=Development` in the app's environment, or a `.dev` file beside its
 assemblies, the page comes from `DevUrl`, your dev server, and Chromium takes command-line switches such as

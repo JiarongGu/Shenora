@@ -9,7 +9,7 @@ with no way in — hence the guides, and `ADOPTION.md` for the whole adoption.
 | You want | Read |
 |---|---|
 | To start a NEW app | **[getting-started.md](getting-started.md)** — packages, a window (on macOS or Linux, the Chromium shell: 2b), a typed IPC round trip, onto a device |
-| One capability, on its own | **[guides/](guides/)** — [missions](guides/missions.md) · [file updates](guides/file-updates.md) · [media](guides/media.md) · [mobile](guides/mobile.md) · [sessions](guides/sessions.md) |
+| One capability, on its own | **[guides/](guides/)** — [a new app, file by file](guides/new-app.md) · [missions](guides/missions.md) · [file updates](guides/file-updates.md) · [media](guides/media.md) · [mobile](guides/mobile.md) · [sessions](guides/sessions.md) |
 | To move an EXISTING desktop app across | **[ADOPTION.md](ADOPTION.md)** — staged, so your app ships at every step |
 | To run a page on Chromium instead of WebView2 | [ADOPTION.md](ADOPTION.md)'s *Stage 2 on Chromium* (`ChromiumView` in a WinForms app), [getting-started.md](getting-started.md)'s 2b (the `UseChromium` shell, on every OS; `samples/Shenora.Sample.Chromium` is the whole app) and [packages.md](packages.md)'s `Shenora.Chromium` section |
 | The package table | [the root README](../README.md#packages) |
@@ -97,7 +97,7 @@ competes with `ARCHITECTURE.md` for "what is true now" and loses (D57); plans li
 | `getting-started.md` | The GREENFIELD path: packages, a window, a typed IPC round trip, onto a device. Every snippet is lifted from a sample the gate compiles | Keep in sync with the samples |
 | `reference/wire.md` | GENERATED from the source constants (`dev.mjs verify` fails when it drifts): the module names, route types, event types, error codes and capability names a PAGE types by hand | Never edit — regenerate |
 | `reference/namespace-moves.md` | GENERATED (`dev.mjs namespace-moves`): the 0.11.0 namespace moves, type by type, for an app upgrading across them; the rename tools read it | Never edit — regenerate |
-| `guides/` | One page per capability, moved VERBATIM out of `ADOPTION.md` (they said "not a stage" while living inside a staged migration). Says HOW; links `DECISIONS.md` for WHY | Keep in sync with the public surface |
+| `guides/` | One page per capability, and `new-app.md`, a whole app whose files `dev.mjs consumer new` takes out of the page and builds; moved VERBATIM out of `ADOPTION.md` (they said "not a stage" while living inside a staged migration). Says HOW; links `DECISIONS.md` for WHY | Keep in sync with the public surface |
 | `ADOPTION.md` | The staged adoption guide for an existing app: order, primitive-by-primitive mapping, migration traps, and the permanent "stays yours" list | Keep in sync with the public surface |
 | `RELEASING.md` | How releases are cut and consumed pre-release | Keep in sync with reality |
 | `REVIEW-GUIDE.md` | Orientation for a whole-codebase review: invariants by area, risk hotspots, settled decisions, coverage map | Keep in sync with reality |

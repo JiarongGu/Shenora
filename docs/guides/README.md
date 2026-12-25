@@ -1,10 +1,11 @@
 # Guides — one page per capability
 
-Each of these is adoptable **on its own**. None requires another, none requires the staged migration in
-[ADOPTION.md](../ADOPTION.md), and the first three need no shell, no IPC and no Windows.
+The first starts an app. Each of the others is adoptable **on its own**: none requires another, none requires the staged
+migration in [ADOPTION.md](../ADOPTION.md), and the scheduler, the file queue and media need no shell, no IPC and no Windows.
 
 | Guide | Take it when |
 |---|---|
+| [A new app, file by file](new-app.md) | there is no app yet: one page and one assembly of logic, on Windows, macOS, Linux, Android and iOS |
 | [The mission scheduler](missions.md) | you have a job queue, a worker pool, or a "don't let these two touch the same path" rule |
 | [The file-update queue](file-updates.md) | path claims are too coarse — you need staged writes, an undo journal, or another process holds your files |
 | [Media playback](media.md) | a file your user picked will not play, or you want the playback lifecycle in .NET rather than in the page |
@@ -16,5 +17,5 @@ D57 retired five design docs precisely because a third copy of the reasoning goe
 notices — and a per-feature guide is the ideal place for that to happen again. If you find yourself
 explaining *why* the kit works this way, link the `D<n>` instead.
 
-**New app?** Start at [getting-started.md](../getting-started.md).
+**New app?** Copy [the whole of one](new-app.md), or read [getting-started.md](../getting-started.md) piece by piece.
 **Existing desktop app?** Start at [ADOPTION.md](../ADOPTION.md).

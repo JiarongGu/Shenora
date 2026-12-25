@@ -20,6 +20,8 @@
 //   node devtools/dev.mjs chromium-zoom [--posted] - the Chromium shell's zoom guard on a real Windows start (real input; --posted: a posted wheel)
 //   node devtools/dev.mjs desktop-lifecycle [webview2|chromium] [--no-build] [--exe <path>] - the desktop samples' streams and stop panel on the real engines
 //                                           (the Chromium one on Linux and macOS too; --wsl: on Linux, from Windows; --check: the driver itself)
+//   node devtools/dev.mjs consumer [webview2|chromium] [--wsl] - an app outside the repo, moved from the last release to packages of this tree by the CHANGELOG's notes, and run
+//   node devtools/dev.mjs consumer new [--no-phone] [--wsl] - the other one, started from nothing by docs/guides/new-app.md: both desktop shells run, Android's .apk built, iOS compiled
 //   node devtools/dev.mjs linux-tests [dotnet test args] - the Chromium shell's Linux code on a private Xvfb display (WSL from Windows)
 //   node devtools/dev.mjs update-probe [dir] - drive the staged updater over a REAL tree (default: publish the desktop sample)
 //   node devtools/dev.mjs knowledge <…>    - rule-base + skills doctor (check | footprint | new <name> [--core])
@@ -1969,6 +1971,27 @@ switch (cmd) {
     run(process.execPath, [path.join(repo, 'devtools', 'scripts', `desktop-lifecycle${args.includes('--check') ? '-check' : ''}.mjs`), ...args.filter((arg) => arg !== '--check')]);
     break;
 
+  // consumer — the packages as an app outside this repository meets them: built, migrated from the last release and run. Test packages
+  // in scratch only: it is no `pack` and no release step. Opens the app's windows for a few seconds each, so not in `verify`.
+  // `new` is the other app: started from nothing, by docs/guides/new-app.md.
+  case 'consumer': {
+    const fresh = args[0] === 'new';
+    // It packs Shenora.Android, which needs a JDK named. The app itself is built by the kit's CLI, which finds its own.
+    const env = fresh && !args.includes('--no-phone') && !args.includes('--wsl') && process.platform === 'win32' ? androidBuildEnv() : process.env;
+    if (env === null) { process.exitCode = 1; break; }
+    run(process.execPath, [path.join(repo, 'devtools', 'scripts', fresh ? 'consumer-new.mjs' : 'consumer.mjs'), ...(fresh ? args.slice(1) : args)], { env });
+    break;
+  }
+
+  // A whole set of the tree's packages, kept in devtools/_candidate with the guide and the logs of an app that was made from them. Not a
+  // release and never published: the version says so. candidate.mjs.
+  case 'candidate': {
+    const env = process.platform === 'win32' ? androidBuildEnv() : process.env;
+    if (env === null) { process.exitCode = 1; break; }
+    run(process.execPath, [path.join(repo, 'devtools', 'scripts', 'candidate.mjs'), ...args], { env });
+    break;
+  }
+
   case 'install-hooks':
     // Point git at the tracked hooks dir so the sensitive-info pre-commit guard runs (a clone only
     // needs this once — core.hooksPath is local config, the hook script itself is versioned).
@@ -1980,7 +2003,7 @@ switch (cmd) {
     // ⚠ THIS STRING IS THE ONLY DISCOVERY SURFACE FOR A VERB, so a verb missing from it is a tool nobody
     // finds. `stale-scan` and `cite-scan` were both absent for their whole lives until 2026-08-10 — each
     // shipped with a `case` and a rule telling you to run it, and neither appeared here.
-    console.log('usage: node devtools/dev.mjs <build|test|checks|verify|pack|doctor|changelog|sample|vite|shot|wgc|click|rclick|move|drag|input|responsiveness|android|mac|launcher [--posix|--stage]|linux-tests|nuget-retire|knowledge|clean|check-sensitive|reserved-paths|cef-binding|cef-native|chromium-codecs|chromium-startup-screen|chromium-zoom|desktop-lifecycle|install-hooks>');
+    console.log('usage: node devtools/dev.mjs <build|test|checks|verify|pack|doctor|changelog|sample|vite|shot|wgc|click|rclick|move|drag|input|responsiveness|android|mac|launcher [--posix|--stage]|linux-tests|nuget-retire|knowledge|clean|check-sensitive|reserved-paths|cef-binding|cef-native|chromium-codecs|chromium-startup-screen|chromium-zoom|desktop-lifecycle|consumer|candidate|install-hooks>');
     console.log('  release        : retired-audit <prev-tag>   (account for every public REMOVAL)');
     console.log('                   namespace-moves <prev-tag> (old FQN -> new FQN, for the migration notes)');
     console.log('  probes         : update-probe [dir] | android-jdk');

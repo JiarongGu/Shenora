@@ -1,0 +1,13 @@
+<Project>
+  <!--
+    WebView2's own targets reference its WPF control in every .NET app, and that assembly's WindowsBase is not the one a WinForms
+    app compiles against: MSB3277 on each build, about a file the app never loads and yet ships. An app without WPF does without it.
+    In a target, since the reference is WebView2's and its targets may be imported after these.
+    ⚠ The kit's own projects take this package by ProjectReference, which imports none of this: they demote the warning instead.
+  -->
+  <Target Name="ShenoraDropWebView2Wpf" BeforeTargets="ResolveAssemblyReferences" Condition="'$(UseWPF)' != 'true'">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+</Project>

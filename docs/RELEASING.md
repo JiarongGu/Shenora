@@ -104,6 +104,20 @@ burns no version:
    Generated rather than written, for D57's reason: a hand-kept move table is a second statement of
    every type's location. ⚠ Matched by type NAME, so a type that moved AND was renamed reports as gone
    — that half is `retired-names.txt`'s, which step 2b already covers.
+2d. **Take the upgrade yourself, before the workflow runs**: `node devtools/dev.mjs consumer`, on Windows, and `consumer --wsl` for
+   Linux. It packs the tree
+   under a test version of its own and moves an app outside the solution (`tests/Shenora.Consumer`), on WebView2 and on the
+   Chromium shell, from the last release to it, by the steps `upgrade.mjs` there has for each `### Breaking` entry. It fails
+   on an entry with no step, on a compile error no entry mentions, and when the app, installed with the last release's
+   launcher, does not update itself, come back over its data, restart and end with nothing left, however it is ended; the
+   Chromium one as published too. Neither the gate nor `pack` can see any of that: both build from project references. For
+   macOS, and from Windows for Linux, it only compiles the app and looks for their natives in the package. The workflow does
+   not run it, for its windows.
+   Then **start an app from nothing**: `node devtools/dev.mjs consumer new`, and `consumer new --wsl` for Linux. It takes the files and
+   the commands out of `docs/guides/new-app.md` and follows them on the tree's packages: both desktop shells are used and closed,
+   `@shenora/cli`, from its tarball, builds the Android `.apk`, and the iOS app's code compiles. Each desktop app is then released by the
+   guide's command, installed, updated to a second release from a web server, damaged and mended, and started without its launcher. It fails when the
+   guide, a package or the CLI does not do what the guide says.
 3. **Pack**: `node devtools/dev.mjs pack` → `publish/packages/*.nupkg` + **two** npm tarballs
    (`@shenora/react` and the build-time `@shenora/cli`, D67 — both `package.json` versions and the README
    headline synced from `VersionPrefix`), each with its sha256 printed. It fails, before anything
@@ -113,6 +127,8 @@ burns no version:
    In the workflow (`SHENORA_RELEASE=1`) it also refuses, before it packs, a package it would have to leave out, a native no
    record ties to the commit, a stand-in, and a file under `src/` that is not as the commit has it (the version bump's own
    files excepted); and it ends by asking `pack --inspect` (below) of the set it made.
+3b. **Look at the very packages, and use them**: the workflow keeps them with the run, as the artifact `packages`, a dry run's too. See
+   "Checking a release's packages on your own machine" below.
 4. **Publish NuGet** — Trusted Publishing (OIDC): `NuGet/login@v1` mints a short-lived key; no
    stored secret. One-time setup on nuget.org: Account → Trusted Publishing → policy for the
    repo + `release.yml`, scoped to the `Shenora.*` package glob. `--skip-duplicate` makes a re-run safe.
@@ -144,6 +160,41 @@ burns no version:
    canonical homes. The GitHub-release step is gated on `create_tag` too, because the action CREATES
    `tag_name` when it does not exist: gating only the tag step left `create_tag: false` still
    producing a tag, at the default-branch head rather than the published commit (fixed in P5.5 H5).
+
+## Checking a release's packages on your own machine
+
+```bash
+gh run download <run id> -n packages -D <an empty folder>
+node devtools/dev.mjs pack --inspect <that folder>
+node devtools/dev.mjs consumer new --packages <that folder>          # and once more with --wsl
+```
+
+The last one makes an app of the guide on those files, with nothing packed here: the kit comes from that folder alone, whatever version of
+it nuget.org or this machine has. It is the one check in which the packages that ship are used; the rest build their own. The first two lines
+of what it prints say which packages those were.
+
+`--inspect` reads the files and changes nothing: no build, no feed, no cache. For each package it prints the version, the commit and the sha256
+(the workflow's Pack step prints the same ones), and where each part comes from: every `Shenora*.dll` by the version and commit
+compiled into it, every native file by the sources it was built from. It exits 1, with the reasons, unless the set could be published:
+
+| It finds | As |
+|---|---|
+| a package left out, twice there, or of another version or commit | the set is not one release's |
+| a file a package's own targets, csproj or `package.json` names and the package lacks | the package is not whole |
+| a stand-in, or a binary of another OS or architecture | no native of that RID |
+| a native built from other sources than the commit's | the source file that differs is named |
+| a native with no record, or with the record of another file | nothing says what it was built from |
+| `-candidate.…` or any other label in the version, or `-dirty` after the commit | made on a dev box, from sources in no commit |
+
+- **How a native is traced:** `built-from.json` (see "Whose build a staged native half is" below) goes into `Shenora.Chromium` and
+  `Shenora.Launcher` as `built-from/<rid>/`, and is compared with those files at the package's commit, read out of git. Fetch first
+  if the commit is not in your clone; it says so rather than pass. Inspect a release from a checkout of its time: which sources
+  count is the tool's knowledge, not the package's.
+- **A folder must be a whole release; files named one by one need not be**, so packages from nuget.org can be asked about too. Their
+  sha256 is not the Pack step's: nuget.org adds its signature to the file. Releases up to 0.25.0 carry no record, so their natives
+  read as "nothing says"; their versions, commits and architectures are still checked.
+- **What it cannot see:** that a record tells the truth (it is written by the job that built the file, and is no signature), and which
+  commit an npm tarball is of, since npm writes none into it.
 
 ## After a release that RENAMES a package
 
@@ -183,21 +234,23 @@ re-raised the whole thing as a defect. **A deferral nobody records gets rediscov
 ## Consuming pre-release (in-house siblings)
 
 The packages are public on nuget.org, so this is for consuming a build that has NOT been released yet —
-co-development against an unpublished change, or a pre-release smoke test. The recipe, smoke-proven
-2026-07-30 (P1.1, against a throwaway consumer project under gitignored `devtools/_*`, so a clone has none):
+co-development against an unpublished change, or a pre-release smoke test:
 
-- NuGet: `node devtools/dev.mjs pack`, then in the consumer's `nuget.config` add
-  `publish/packages` (this repo) as a source alongside nuget.org (transitive deps like the
-  WebView2 package come from there) and pin EXACT versions with the range syntax:
-  `<PackageReference Include="Shenora.Windows" Version="[0.1.0]" />`. Reference the leaf package you
-  actually need and the rest arrive transitively: `Shenora.Windows` pulls `Shenora`.
-  There are no optional feature packages to add (D55): media, file operations and archive extraction
-  are namespaces inside `Shenora`, so a shell reference brings all of them.
-  A consumer inside this repo's tree must set `ManagePackageVersionsCentrally=false`.
-- npm: install the packed tarball (`npm install <repo>/publish/packages/shenora-react-<v>.tgz`)
-  with `react` alongside — or a `file:` dependency on `src/Shenora.React` during co-development.
-  The tarball works under native Node ESM, not just bundlers (the emitted imports carry explicit
-  `.js` extensions; enforced by the package's NodeNext tsconfig).
+```bash
+node devtools/dev.mjs candidate
+```
+
+It packs all eight packages of the working tree, follows the guide on them (step 2d), and keeps them in `devtools/_candidate/<version>/` with the guide at that
+version, a `nuget.config`, the logs, and a `README.md` that says how an app takes them and what they are good for. That folder is all an app needs.
+
+- **The version is its own** (`X.Y.Z-candidate.<time>`, after the last release and before the next), so nothing a machine has cached can stand in for it, and it
+  can be told from every release.
+- ⚠ **Its natives are this machine's to build:** Windows' here, Linux' and its launcher where they were staged (`cef-native` and `launcher --stage`, in WSL), and
+  a stand-in for each one that is missing, named in the `README.md`. `pack` makes the release's set and refuses to make it without all of them.
+- Reference the shell you need and the rest arrive transitively; there are no optional feature packages to add (D55). An app inside this repository's
+  tree must set `ManagePackageVersionsCentrally=false`.
+- `@shenora/react` during co-development can also be a `file:` dependency on `src/Shenora.React`. The tarball works under native Node ESM, not just bundlers
+  (the emitted imports carry explicit `.js` extensions; enforced by the package's NodeNext tsconfig).
 
 > ⚠ **The NuGet GLOBAL cache beats every source, so re-packing the same version is not enough.**
 > `~/.nuget/packages` is keyed on id+VERSION, and a cached copy wins over any feed — including this

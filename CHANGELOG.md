@@ -49,6 +49,8 @@ at the first list and missed five more breaking changes.
 
 ### Added
 
+- **[A new app, file by file](docs/guides/new-app.md)**: every file of a small app, one page and one assembly of logic, on Windows,
+  macOS, Linux, Android and iOS. The kit builds it from that page, on its own packages, before a release.
 - **One command makes an app's release, on Windows and Linux: `dotnet build <project> -t:ShenoraRelease -p:Version=1.1.0`**, for a project that
   references `Shenora.Launcher` (with `ExcludeAssets="native"`, so the launcher stays out of the app). It publishes the app and leaves
   `MyApp.exe`, the update launcher under the app's name, beside `app/` with the app and `app/manifest.json`, the hash of its every file.
@@ -276,6 +278,9 @@ at the first list and missed five more breaking changes.
 
 ### Fixed
 
+- **`Shenora.Windows`: a new app builds with no warning.** WebView2's package references its WPF control in every .NET app, which
+  gave a WinForms one `MSB3277` about `WindowsBase` on each build and a `Microsoft.Web.WebView2.Wpf.dll` it never loads. The
+  package now drops that reference where the app does not set `UseWPF`; a line of yours that silences `MSB3277` for it can go.
 - **Chromium shell, Windows: the app ends its own way with the Windows session, and when an installer closes it.** On a log-off, a
   shutdown or an installer's forced close, a hidden window of Chromium's exited the process there and then, with exit code 0: no
   `OnStopping` hook ran and nothing said so. The windows now close, their places are saved, and the stop hooks have run before

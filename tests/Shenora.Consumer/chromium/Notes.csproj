@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The same app on the Chromium shell. The driver copies the folder above with this file and Program.cs in place of the
+       WinForms ones, so what is built is an ordinary project: the one the README's quickstart writes. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>MyApp.App</AssemblyName>
+    <RootNamespace>Notes</RootNamespace>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The scratch place is under this repository, whose central versions are not this app's. -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <ShenoraVersion Condition="'$(ShenoraVersion)' == ''">0.25.0</ShenoraVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Shenora.Chromium" Version="[$(ShenoraVersion)]" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.0" />
+    <EmbeddedResource Include="wwwroot\**" WithCulture="false" />
+    <Compile Remove="page\**" />
+  </ItemGroup>
+
+</Project>

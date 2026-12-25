@@ -163,6 +163,9 @@ puts them in at the next start. No baseline that can be read is an empty one, an
   half-done overlay of the old install is no danger to the new one (above). Nothing goes back to the version before by itself: a release that does
   not start is replaced by hand.
 
+Tried by `UpdateApplyTests`, the launcher's conformance (which kills a launcher during an overlay), and in both shells by `dev.mjs consumer new`: a
+damaged download, a file gone and one overwritten, and an app without its logic. **Not tried:** a power cut.
+
 ## Path safety
 
 🔴 **The manifest is the only input in this kit that arrives from a remote server, and it drives both
@@ -227,6 +230,8 @@ puts the launcher beside `app/` under the app's name. The folder is the install,
   it is fine (`CommitAsync` gives the permission back), and an archive of it starts nothing.
 - **Reproducible:** paths sorted, no date. Two releases of the same files have the same manifest.
 
+It is tried by `ShenoraReleaseTests` (the real targets file and a real `dotnet build`) and, from the package, by `dev.mjs consumer new`.
+
 ## Which app the launcher starts
 
 `installed_app` and `needs_installed_dotnet` (`include/shenora/app.hpp`) read it from the installed folder:
@@ -271,6 +276,10 @@ app/MyApp a.txt → the single-instance gate  → an instance runs: it takes the
   never replaces the launcher, so such an install takes its updates as before, when the launcher is started. An adopter's own launcher
   gets it by being built with this library: its `main.cpp` needs no change.
 - **Costs** a second start of .NET, once per update, with nothing on screen but a launcher's own startup screen.
+
+Tried by `LaunchTransferTests`, the launcher's conformance, and in both shells by `dev.mjs consumer new`: in use with a stage waiting, then three
+files opened at once. **Not tried:** a real pin or file association, whether the new window comes to the front (the runs have a desktop of their own),
+and a Linux app behind its startup screen (`<App>.App`, D103).
 
 ## Compression
 
@@ -324,6 +333,9 @@ location a distribution registers in `/etc/dotnet`, and the usual folders; that 
 
 **There is no launcher for macOS**: it finds itself and the app's processes through `/proc`. A `.app` bundle is also signed as a whole,
 which an update applied file by file has not been tried against.
+
+Run as a whole on Linux by `dev.mjs consumer --wsl`: an app of 0.25.0 under that release's launcher, updated, restarted, then
+updated to a release whose programs are all new files.
 
 ## The launcher's startup screen (D94)
 

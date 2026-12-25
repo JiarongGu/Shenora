@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- An app OUTSIDE the repository, kept inside it: `node devtools/dev.mjs consumer` copies this folder to a scratch place,
+       restores it from packages of the working tree and runs it. Never in Shenora.slnx, and never a ProjectReference: what
+       it proves is what the packages carry. upgrade.mjs says which release it was written for. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- What Shenora.Launcher's stock launcher starts, as it ships: app\MyApp.exe. -->
+    <AssemblyName>MyApp</AssemblyName>
+    <RootNamespace>Notes</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The scratch place is under this repository, whose central versions are not this app's. -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <ShenoraVersion Condition="'$(ShenoraVersion)' == ''">0.25.0</ShenoraVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Shenora.Windows" Version="[$(ShenoraVersion)]" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.0" />
+    <EmbeddedResource Include="wwwroot\**" WithCulture="false" />
+    <!-- chromium\ is the same app on the Chromium shell, a project of its own. -->
+    <Compile Remove="page\**;chromium\**" />
+  </ItemGroup>
+
+</Project>

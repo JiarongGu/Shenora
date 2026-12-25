@@ -83,6 +83,7 @@
          reference: its build/ stays private, so CEF itself arrives only in an app that references Shenora.Chromium. -->
     <ProjectReference Include="..\Shenora.Chromium\Shenora.Chromium.csproj" />
     <PackageReference Include="Microsoft.Web.WebView2" />
+    <None Include="buildTransitive\Shenora.Windows.targets" Pack="true" PackagePath="buildTransitive\" />
   </ItemGroup>
 
 </Project>

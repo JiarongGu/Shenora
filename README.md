@@ -200,6 +200,8 @@ there before assuming a member is in the version you installed.
 
 - [**Getting started**](https://github.com/JiarongGu/Shenora/blob/main/docs/getting-started.md): a new app, from
   nothing to a window with a typed IPC round trip, then onto a phone.
+- [**A new app, file by file**](https://github.com/JiarongGu/Shenora/blob/main/docs/guides/new-app.md): every file of a
+  small one, on Windows, macOS, Linux, Android and iOS.
 - [**The packages, one by one**](https://github.com/JiarongGu/Shenora/blob/main/docs/packages.md): how the set is
   shaped, and enough of each package to get it working.
 - [**Guides**](https://github.com/JiarongGu/Shenora/blob/main/docs/guides/README.md), one capability each:

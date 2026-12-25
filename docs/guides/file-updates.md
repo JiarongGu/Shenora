@@ -140,6 +140,58 @@ file" becomes "held by 3DMigoto (12345)", which an app can retry against or show
 for the same reason as the scheduler. Then fail a change mid-update under `AllOrNothing` and confirm
 the earlier ones were undone in reverse, and that a staged delete came back.
 
+### Restarting into an update, and being closed by an installer
+
+With `Shenora.Launcher` at the install root and the app in `app/`, the running app stages the release and restarts through the
+launcher, which waits for the app to end, applies the stage and starts the new one over the same `data/`. The package's
+`ShenoraRelease` target lays an install out like that and writes its manifest, and `launcher` is then the file beside `app/` with the
+app's own name: [step 6 of the new app](new-app.md#6-hand-it-out-and-update-it), whose app leaves the update to the next start.
+
+```csharp
+var stage = new UpdateStage(new UpdateStageOptions { Root = Path.Combine(paths.RootDir, ".update") });
+var installed = await stage.VerifyInstalledAsync(Path.Combine(paths.RootDir, "app"), ct);   // without what was damaged since, which is then fetched too
+var status = await stage.FetchAsync(source, installed, ct);
+if (status.Pending)
+    shell.LaunchProcess(new ProcessLaunchOptions { ExecutablePath = launcher, Arguments = "--restarted" });   // IShellLauncher
+// then close the main window
+```
+
+`--restarted` has the new process wait for this one's single-instance scope rather than hand itself over to it. An app restarts
+itself the same way, with `Environment.ProcessPath` and `--app-root "<root>" --restarted`. Both are what `tests/Shenora.Consumer`
+does, from 0.25.0 to the working tree, in `dev.mjs consumer`, on Windows and on Linux.
+
+**A person can start the app without its launcher**: a taskbar pin made from the running window names `app/MyApp.exe`, and so does a file
+association that was registered from `Environment.ProcessPath`. The app then has the same root, and so the same data and the same running
+instance, and an update that waits goes in then too: before anything of the app starts, both desktop shells hand the launch to the launcher,
+which applies the stage and starts the app with the same arguments. There is nothing to call. What your `Main` does before `Run` is done twice on such
+a start, so leave what must happen once to an `OnStarting` hook.
+
+- **An app in use is not closed for it.** The running instance gets the launch as ever, and the update waits for a start that finds the app closed. An app of
+  several instances (`SingleInstance = null`) updates when none of them runs.
+- ⚠ **An install made with a launcher of 0.25.0 or older updates as before**, when its launcher is started: no update replaces the launcher, and that one
+  would close the app. A new install, or a launcher of your own built from this version's sources, has it.
+- ⚠ **An `OnSecondInstance` of your own** decides what happens to a launch that meets another one starting, and an update makes that start longer: give
+  `ActivateRunning` more than its 5 s, or leave the callback null.
+
+⚠ **On Linux, an app on 0.25.0 or older breaks itself with its next update** if the release's executable is not the same file: that version
+stages it without permission to run. It is the running app that stages, so no later version can mend it: give those users an installer for
+that one release. From then on an executable keeps its permission, whatever the release was built on, and with the launcher they have.
+
+**Your `OnStopping` hooks run however the app is asked to end:** by its window, by the launcher or `taskkill` (even where the window's
+X only hides the app in its tray), by Windows, at a log-off or for an installer, and on Linux and macOS by `SIGTERM`, `SIGINT` or `SIGHUP`,
+which the launcher, `systemd`, a session's end and Ctrl+C send. ⚠ Whoever asks does not wait for ever: Windows may end the process
+any time after it has been answered, and the launcher does after 10 s. So the hooks run first of all: write what must not be lost there,
+and be quick. Nothing runs when the process is killed (`taskkill /F`, `kill -9`).
+
+⚠ **An installer that closes the app must force it when the app is on Chromium**: `CloseApplications=force` in Inno Setup. Windows'
+Restart Manager will not close a program with subprocesses that have no window, as Chromium's are, unless it is told to, and
+refuses without having asked the app (`ERROR_FAIL_SHUTDOWN`). Forced, it asks the app first, which ends as above. A WebView2 app
+closes either way.
+
+**An installer that runs over an install deletes `app/` first** (`[InstallDelete]` in Inno Setup), and leaves `data/`: files the new version no longer has
+would otherwise stay for good, since no manifest lists them. That is also how an app that no longer starts is mended. An update that waited for the
+old version is dropped by the launcher where it does not fit the new one.
+
 ### Adopting the STAGE without adopting the applier — the on-disk contract
 
 **Staging and applying are separately adoptable, and for some apps only one of them ever will be.** If your
