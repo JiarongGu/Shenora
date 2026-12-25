@@ -73,17 +73,17 @@ What `Shenora.Windows` has and the Chromium shell does not, inventoried from the
   shows only the wallpaper), which a person grants. Then: CJK through CoreText, the splash's rounded bottom corners
   against the window's, a click on the splash bringing its window forward, and a drag on the frameless strip (with no
   traffic lights, from its whole width: compiled, not run).
-- [ ] **A startup screen for a macOS Chromium app without the update launcher (D103).** Windows draws it from the shim and Linux from the
-  starter (`starter_linux.cpp`); on macOS the browser process IS the .NET apphost inside the bundle (the helper `helper_mac.c` only runs CEF's
-  subprocesses), so a screen there needs a native starter as the bundle's executable in front of the app, drawn with AppKit, which the build says
-  it does not do (`ShenoraChromiumStartupScreen` warns on a macOS app). The Linux starter's shape (the stamp on the end of its file, the app as its
-  child, signals forwarded) is the one to mirror; a macOS bundle's executable must stay the process LaunchServices tracks, which needs measuring on a Mac.
+- [ ] 🅿️ **The macOS starter and its screen, on a Mac (D103).** Written on Windows, never compiled: `dev.mjs cef-native --rid osx-arm64` (and `osx-x64`)
+  first, then the sample built with `ShenoraChromiumStartupScreen`. To measure: the screen up before the app's window and gone at it; ONE Dock icon,
+  which stops bouncing; a document and a URL opened from Finder reaching the app through the `exec`; the screen ending with an app that is killed;
+  no zombie after the close; `codesign --verify --deep --strict` on a signed bundle; and the CEF helpers found while the process is `<App>.App`.
 - [ ] 🅿️ **The shim's screen on a person's desktop.** `dev.mjs chromium-startup-screen` reads its windows from outside; what a
   person sees (the picture's crispness at a second monitor's DPI, the first frame beside a slow disk) needs their eye.
 - [ ] 🅿️ **The Linux starter's screen on a person's desktop, and the CI-built starter.** Measured under openbox on Xvfb in WSL (up before the app's window, the box asked
   for, gone at the first window and not at the timeout, the status and the arguments passed on). Not seen: GNOME's or KDE's own session, a display scale other than 1 (the
   update launcher's X11 code scales by Xft.dpi, which Xvfb does not set), Wayland alone (it is drawn through XWayland, as CEF is), and linux-arm64, whose starter the
-  release builds with zig and nobody has run. The release job now installs the X11 headers the starter needs (`chromium-helper-linux`), which no run has used.
+  release builds with zig and nobody has run. The release job's own build of both RIDs (`chromium-helper-linux`) was rehearsed in WSL with its compiler, target and
+  headers in `/usr/include`; the job itself has not run since the starter came.
 - [ ] 🅿️ **Whether a later launch's window takes the foreground on Linux and macOS.** Not observed: WSL's desktop and
   Xvfb enforce no focus-stealing prevention, so they cannot show it. On Linux a later launch could hand over its
   activation token (`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`) as Windows hands over the foreground; it needs a
@@ -211,9 +211,57 @@ The bridges' gate wiring is now pinned (Chromium's `DocumentStarted`, WebView2's
 the re-handshake after a reload, the progress throttle and `configureBridge`'s rejection of the old default's work.
 Still uncovered:
 
-- [ ] **`MobileIpcBridge`'s control wiring is proven on a device only.** Everything but the `HybridWebView` is in
-  `MobileIpcCore`, which `MobileIpcCoreTests` compiles; what is left is the `RawMessageReceived` hook, the dispatcher
-  timer and the handler release, and its gate never closes on a document change (by design). A device probe.
+- [ ] 🅿️ **The Chromium sample's lifecycle probe on macOS.** The driver is written for it (the bundle, `ps`, the process group) and has never
+  run there: `dev.mjs desktop-lifecycle --check` first, which opens nothing, then `desktop-lifecycle chromium` from Terminal or through
+  `mac gui`. If clicks are lost, look at Chromium's `--disable-backgrounding-occluded-windows` first: two windows cover each other, and that
+  switch is untried. So `OnPageEnded`, a session browser's death and the close over a starting stream have run on Windows and Linux.
+- [ ] 🅿️ **The same on a Linux desktop** (`--on-desktop`): it ran on WSL's Xvfb, with no window manager, no GPU and no D-Bus.
+- [ ] 🅿️ **The MAUI sample's requests on iOS and on a phone.** On an Android emulator (API 36, WebView 133) the shipped client, a refused
+  route, events, and a slow request stopped, ignored, and found again after a reload and after a recreation all ran. iOS has only
+  been compiled: that its messages arrive on the main thread is read from MAUI's source. The sample's "slow work" row, with the `probes`
+  switch `off` (`LaunchSwitch`); the log's `IPC-THREAD` line should say `True` there. The handler's release is a device's to show too:
+  `MobileIpcBridgeTests` runs the control's wiring over a stand-in view, which has none.
+- [ ] **Keep the emulator pass as a command.** The script that booted the AVD with no window and drove the page was scratch. What only the
+  emulator shows is MAUI serving the client's files, the thread a message arrives on, and a recreation.
+
+### 🟡 What no app outside the solution has done yet
+
+`dev.mjs consumer` moves an app from the last release to packages of the tree, and `dev.mjs consumer new` starts one from
+`docs/guides/new-app.md`: on win-x64 and linux-x64 (WSL's Xvfb, `--wsl`), with the Android `.apk` built and the iOS app's code compiled.
+
+- [ ] 🅿️ **Both on macOS**, and on linux-arm64. They are written for a Mac (`here` in `consumer.mjs`, `desktops` in
+  `consumer-new.mjs`) and have never run there; with no update launcher for macOS `consumer` leaves the installed upgrade
+  out. `pack --check` first, then `cef-native --rid`, then `consumer` and `consumer new --no-phone`.
+- [ ] 🅿️ **An update taken from a real pin and a real file association** (D106). Run with the app's own executable started as both start it, on a desktop of
+  its own. Left for a person: pin the running app, stage a release, close it, click the pin once and then twice, and open two files with it; look whether
+  the new window comes to the front, and whether it stays under the pin. On Linux also an app behind its startup screen (`<App>.App`, D103).
+- [ ] 🅿️ **A release in a person's hands**: `ShenoraRelease`'s folder through a real installer (Inno Setup, a `.deb`), signed, and served by a real host. Run
+  so far: the folder moved into place, and a web server on the same machine. No stock launcher for win-arm64 and linux-arm64.
+- [ ] 🅿️ **The guide's phone app, run.** `npx shenora android deploy` in the app `consumer new` leaves behind, onto an emulator or a
+  phone, and `ios deploy` on the build Mac, where `Shenora.iOS`' Swift is first compiled out of the package: add a note, see it
+  listed, change the font size.
+
+- [ ] 🅿️ **The release workflow with its refusals, as a dry run.** `pack` now refuses a release whose natives carry no matching record,
+  the launcher jobs write theirs with `launcher --stage`, and the packages stay with the run: rehearsed in a copy of the tree on Windows,
+  with made-up macOS, win-arm64 and Linux launcher binaries, never on the runners. Run it with `dry_run: true`, then `pack --inspect` and
+  `consumer new --packages` its `packages` artifact (`docs/RELEASING.md`). `dev.mjs candidate` is as near as this machine comes: real natives for Windows and
+  Linux, and none of this tree for macOS.
+- [ ] **A release that does not start** (D107): nothing goes back to the version before by itself, and a person has to install again. Decide whether the
+  launcher should keep the version before until the app has said it started.
+
+### 🟡 An app ended by something else: what is not built or not run
+
+On Windows both desktop shells run the app's stop hooks however it is asked to end, and the Chromium shell on Linux too (`docs/design/shells.md`,
+"Ended by something else").
+
+- [ ] 🅿️ **The same on a Mac.** The Chromium shell takes `SIGTERM`, `SIGINT` and `SIGHUP` back from Chromium there with Linux's code, which has
+  only been compiled for it: `kill` an app with its window up, as it starts and behind its starter, and look for its stop hooks. Then a log-off and
+  the Dock's Quit, which are Apple Events and not signals: what they do to the hooks is not known.
+- [ ] 🅿️ **The end of a real Linux session.** `SIGTERM` was sent to the app; GNOME's and KDE's log-off, which may only close its X connection
+  (Chromium then exits by itself), was not run.
+- [ ] 🅿️ **A real log-off and a real installer.** The end of a session was run with the messages Windows sends, given to the app's own windows,
+  and an installer's close with the Restart Manager's own calls. Not run: a person logging off with the app open, and Inno Setup or an
+  MSI replacing a running app's files.
 
 ### 🟡 The CLI package's vitest run failed once on "Channel closed"
 
