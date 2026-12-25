@@ -161,7 +161,7 @@ docs cite them — so the number is the column to scan.
 | **D100** | HISTORY NAVIGATION IS AN OPTIONAL INTERFACE, `ISessionBrowserHistory`, WHICH BOTH ENGINES' SESSION BROWSERS IMPLEMENT; `ISessionBrowser` ITSELF GAINS NOTHING. |
 | **D101** | PROPOSED: THE KIT TAKES ONE PLAYBACK-HEALTH FIGURE — DROPPED PICTURES, ABSENT WHEN UNKNOWN — AND ONLY WHERE ITS OWN PLAYERS CAN READ IT. |
 | **D102** | PROPOSED: ASK THE ANDROID ENCODER NOT TO REORDER, KEEP THE WRITER'S DROP AS THE BACKSTOP, AND BUILD THE REORDERING WRITER ONLY IF THE LOSS SURVIVES IT. |
-| **D103** | A WINDOWS OR LINUX CHROMIUM APP'S STARTUP SCREEN IS DRAWN BY THE SHIM OR THE STARTER, FROM A STAMP THE BUILD PUTS ON ITS LAUNCHER. |
+| **D103** | A CHROMIUM APP'S STARTUP SCREEN IS DRAWN BY THE SHIM OR THE STARTER, FROM WHAT THE BUILD PUTS IN ITS LAUNCHER OR ITS BUNDLE. |
 | **D104** | A FRAMELESS WEBVIEW2 WINDOW TAKES ITS CAPTION BUTTONS BEFORE THE PAGE FROM THE SYSTEM, AND ITS THEME FROM THE PAGE: NEVER FROM A COPY IN THE APP. |
 | **D105** | AN APP'S RELEASE IS MADE BY A BUILD TARGET OF THE LAUNCHER'S PACKAGE, AND THE STOCK LAUNCHER KNOWS ITS APP BY ITS OWN NAME. |
 | **D106** | A LAUNCH THAT REACHES THE APP ITSELF GOES BACK TO THE LAUNCHER WHEN AN UPDATE WAITS, AND CLOSES NOTHING. |
@@ -1513,7 +1513,7 @@ docs cite them — so the number is the column to scan.
     is the right end state if the encoder reorders in the field, and a bigger risk than the problem seen so far, which is
     one emulator's software encoder. The row's own condition stands: the phone number is re-measured before anything is built.
 
-- **D103 — A WINDOWS OR LINUX CHROMIUM APP'S STARTUP SCREEN IS DRAWN BY THE SHIM OR THE STARTER, FROM A STAMP THE BUILD PUTS ON ITS LAUNCHER.**
+- **D103 — A CHROMIUM APP'S STARTUP SCREEN IS DRAWN BY THE SHIM OR THE STARTER, FROM WHAT THE BUILD PUTS IN ITS LAUNCHER OR ITS BUNDLE.**
   `ShenoraChromiumStartupScreen` (a PNG, with size, background, bar, corners, monitor and timeout) puts D94's screen on an app
   that has no update launcher: `<App>.dll`, the shim, draws it from the browser process's first moments, before CEF's runtime
   is loaded and .NET has started, and the app closes it at its first window as it does the launcher's.
@@ -1526,11 +1526,16 @@ docs cite them — so the number is the column to scan.
   - **The constraints:** opt-in (no property, no resource, nothing drawn); a browser process only, never a CEF subprocess;
     none when the arguments already carry `--startup-screen` (the update launcher's screen is the one up); a bad value is
     refused by its property's name before CEF is fetched; a screen that cannot be shown is none and never a failed start;
-    Windows and Linux (on macOS the browser process is the .NET apphost, and nothing native runs first). Rejected: a file beside the exe (one more to lose), and a launcher of the kit's own before CEF's (a second process).
+    every desktop OS. Rejected: a file beside the exe (one more to lose), and a launcher of the kit's own before CEF's (a second process).
   - 🔴 **Linux has no native code of the kit's before .NET, so the build puts one there (the starter):** `<App>` is a small native executable, the same
     screen code as the update launcher's, with the description and PNG appended to its file (an ELF ignores what follows it), and the app's apphost `<App>.App`
     beside it. It stays the parent (the app's status is its status, signals reach the app), which a service manager and a terminal need, and execs the app
     outright where there is nothing to draw. A starter's second process costs a few MB resident for the life of the app; the Windows shim has none.
+  - 🔴 **macOS turns the starter round: it spawns the screen and BECOMES the app (`exec`).** LaunchServices, the Dock and the Apple events that open
+    documents and URLs address the process that was launched, so that process has to be the app; as the parent, Linux's shape, the starter would
+    receive them. The screen is the app's child, closed by SIGTERM once `waitpid` says it is still that child, and it ends when its parent does.
+  - **The macOS screen is a bundle of its own under `Frameworks`, its description and PNG in that bundle's `Resources`.** Rejected: Linux's stamp, since a
+    Mach-O with bytes after its last segment cannot be signed; and drawing from the app's own bundle, which would put a second icon in the Dock.
 
 - **D104 — A FRAMELESS WEBVIEW2 WINDOW TAKES ITS CAPTION BUTTONS BEFORE THE PAGE FROM THE SYSTEM, AND ITS THEME FROM THE PAGE: NEVER FROM A COPY IN THE APP.**
   An adopting app kept its page's caption cluster (46 × 40 CSS px) and two of its token colours in C#, for the buttons before the page reported

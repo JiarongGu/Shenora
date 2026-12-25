@@ -5,6 +5,8 @@
 //                                             out — it drives the machine's one system clipboard.
 //   node devtools/dev.mjs verify           - build · test · check-sensitive --tree · knowledge check + footprint (the "am I done?" gate)
 //   node devtools/dev.mjs pack             - nupkgs + npm tarball -> publish/packages (lockstep version, sha256 printed)
+//                                             `--check`: how it chooses native halves and reads a package, tried on copies; packs nothing
+//                                             `--inspect [folder | file…]`: are these made packages one release's, whole, each part its commit's own?
 //   node devtools/dev.mjs doctor [--fix]   - version/readme drift check (npm package.json + README headline vs VersionPrefix)
 //   node devtools/dev.mjs changelog [--fix] [--version X.Y.Z] [--date YYYY-MM-DD] - stamp "## Unreleased" for the release
 //   node devtools/dev.mjs sample [--dev]   - run the sample desktop app (Phase 2+)
@@ -28,8 +30,12 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inflateRawSync } from 'node:zlib';
 import config from './project.config.mjs';
+import { bindingBuild, buildable, ready, stageBinding, staging } from './scripts/chromium-natives.mjs';
+import { findCmake } from './scripts/cmake.mjs';
+import * as launcherNatives from './scripts/launcher-natives.mjs';
+import { dirtyRevision, inspect, inspected, uncommitted } from './scripts/package-origin.mjs';
+import { buildAssets, chromiumNatives, dependencyFloors, packagesIn } from './scripts/packed.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [cmd, ...args] = process.argv.slice(2);
@@ -320,179 +326,6 @@ function missingWorkloads() {
 // `--no-cache` does NOT help (that is HTTP caching). Since a fresh pack makes any cached copy of
 // these exact ids stale by definition, evicting them here removes the trap instead of documenting
 // it. Scoped strictly to the ids this repo produces.
-/**
- * The entries of a zip, read from its central directory: each one's name, and where its bytes are.
- *
- * Hand-rolled because devtools has no dependencies. ⚠ Zip64 is not handled; it announces itself with
- * 0xffff entries and we say so rather than silently reporting a short list, because a check that quietly
- * inspects less than it claims is the failure mode these gates exist to prevent.
- */
-function zipEntries(file) {
-  const buf = fs.readFileSync(file);
-  let eocd = -1;
-  for (let i = buf.length - 22; i >= 0 && i > buf.length - 66_000; i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-  }
-  if (eocd < 0) throw new Error(`${path.basename(file)}: no zip end-of-central-directory record`);
-  const count = buf.readUInt16LE(eocd + 10);
-  if (count === 0xffff) throw new Error(`${path.basename(file)}: Zip64, which this reader does not handle`);
-
-  const entries = [];
-  let at = buf.readUInt32LE(eocd + 16);
-  for (let i = 0; i < count; i++) {
-    if (buf.readUInt32LE(at) !== 0x02014b50) throw new Error(`${path.basename(file)}: bad central header at ${at}`);
-    const nameLen = buf.readUInt16LE(at + 28);
-    const extraLen = buf.readUInt16LE(at + 30);
-    const commentLen = buf.readUInt16LE(at + 32);
-    entries.push({
-      name: buf.toString('utf8', at + 46, at + 46 + nameLen).replace(/\\/g, '/'),
-      method: buf.readUInt16LE(at + 10),
-      size: buf.readUInt32LE(at + 20),
-      local: buf.readUInt32LE(at + 42),
-    });
-    at += 46 + nameLen + extraLen + commentLen;
-  }
-  return { buf, entries };
-}
-
-/** Entry NAMES inside a zip, without inflating anything — enough to ask "is this file in the package?". */
-function zipEntryNames(file) {
-  return zipEntries(file).entries.map((e) => e.name);
-}
-
-/** The text of the first entry whose name matches, inflated; null when none does. Stored and deflated only. */
-function zipEntryText(file, match) {
-  const { buf, entries } = zipEntries(file);
-  const entry = entries.find((e) => match(e.name));
-  if (!entry) return null;
-  if (buf.readUInt32LE(entry.local) !== 0x04034b50) throw new Error(`${path.basename(file)}: bad local header for ${entry.name}`);
-  const start = entry.local + 30 + buf.readUInt16LE(entry.local + 26) + buf.readUInt16LE(entry.local + 28);
-  const bytes = buf.subarray(start, start + entry.size);
-  if (entry.method === 0) return bytes.toString('utf8');
-  if (entry.method === 8) return inflateRawSync(bytes).toString('utf8');
-  throw new Error(`${path.basename(file)}: ${entry.name} uses compression method ${entry.method}`);
-}
-
-/**
- * 🔴 EVERY FILE A SHIPPED `.targets` NAMES MUST BE INSIDE THE SHIPPED PACKAGE.
- *
- * This exists because that invariant broke and nothing noticed: `Shenora.iOS.csproj` packed
- * `ShenoraLiveActivity.swift` by NAME — correct when it was the only Swift file — and was never extended
- * when two more landed. `ShenoraBuildLiveActivityShim` compiles them for EVERY consuming iOS app, so the
- * next release would have failed every adopter's build at `swiftc: no such file or directory`, naming a
- * path inside the nupkg. Found 2026-08-10, one release band after it appeared.
- *
- * ⚠ **NO PROJECT-REFERENCE CHECK CAN SEE THIS**, which is the whole point of putting it here rather than in
- * a unit test: this repo's own builds resolve `buildTransitive/` from the SOURCE tree, so the sample and
- * every gate stayed green. It is the same layer as the 0.9.0 defect (five undefined symbols in a published
- * package), and the same lesson — read the artifact, do not trust "Build succeeded".
- *
- * The referenced paths come from the SOURCE targets rather than the packed copy, so no inflate is needed;
- * what is asserted is that the package CARRIES them.
- */
-/**
- * Compile the Chromium engine as another OS (`CefOs`) and stage the assembly where its csproj packs it:
- * `artifacts/runtimes/<rid>/lib/net10.0/`, which NuGet gives an app built for that RID over `lib/`.
- */
-function stageChromiumBinding(os, rids) {
-  const project = path.join(repo, 'src', 'Shenora.Chromium');
-  const artifacts = path.join(repo, 'devtools', '_build', `chromium-${os.toLowerCase()}-release`);
-  if (!run('dotnet', ['build', path.join(project, 'Shenora.Chromium.csproj'), '-c', 'Release', `-p:CefOs=${os}`,
-    `-p:Version=${config.version}`, '-v', 'minimal', '-clp:ErrorsOnly', '--artifacts-path', artifacts])) return false;
-  const dll = path.join(artifacts, 'bin', 'Shenora.Chromium', 'release', 'Shenora.Chromium.dll');
-  if (!fs.existsSync(dll)) {
-    console.error(`  the ${os} build reported success but ${dll} is missing`);
-    return false;
-  }
-  for (const rid of rids) {
-    const staged = path.join(project, 'artifacts', 'runtimes', rid, 'lib', 'net10.0');
-    fs.mkdirSync(staged, { recursive: true });
-    fs.copyFileSync(dll, path.join(staged, 'Shenora.Chromium.dll'));
-    console.log(`  staged ${path.relative(repo, path.join(staged, 'Shenora.Chromium.dll'))}`);
-  }
-  return true;
-}
-
-function checkPackagedBuildAssets(outDir) {
-  const packages = fs.readdirSync(outDir).filter((f) => f.endsWith('.nupkg'));
-  let checked = 0;
-  let ok = true;
-
-  for (const pkg of packages) {
-    // `Shenora.iOS.0.10.0.nupkg` -> `Shenora.iOS`. The version is always the trailing three numeric parts.
-    const id = pkg.replace(/\.nupkg$/, '').replace(/\.\d+\.\d+\.\d+$/, '');
-    const targetsDir = path.join(repo, 'src', id, 'buildTransitive');
-    if (!fs.existsSync(targetsDir)) continue;
-
-    const referenced = new Set();
-    for (const entry of fs.readdirSync(targetsDir)) {
-      if (!entry.endsWith('.targets') && !entry.endsWith('.props')) continue;
-      const text = fs.readFileSync(path.join(targetsDir, entry), 'utf8');
-      for (const m of text.matchAll(/\$\(MSBuildThisFileDirectory\)([A-Za-z0-9_./\\-]+)/g)) {
-        referenced.add(m[1].replace(/\\/g, '/'));
-      }
-      referenced.add(entry);
-    }
-    if (referenced.size === 0) continue;
-
-    const names = new Set(zipEntryNames(path.join(outDir, pkg)));
-    const missing = [...referenced].filter((rel) => !names.has(`buildTransitive/${rel}`)).sort();
-    checked++;
-
-    if (missing.length > 0) {
-      ok = false;
-      console.error(`  ✖ ${pkg} is missing ${missing.length} file(s) its own targets name:`);
-      for (const rel of missing) console.error(`      buildTransitive/${rel}`);
-      console.error('    A consumer resolves these from the PACKAGE, so their build fails where ours cannot.');
-    } else {
-      // Printed, not silent: this gate's clean answer would otherwise be indistinguishable from a gate
-      // that found no packages to inspect.
-      console.log(`  ok  ${pkg} carries all ${referenced.size} file(s) its targets name`);
-    }
-  }
-
-  if (checked === 0) console.log('  ok  no package ships a buildTransitive/ targets file — nothing to check');
-  return ok;
-}
-
-/**
- * Every dependency floor a package ships is the one the tree DECLARES: a literal in src/Directory.Packages.props,
- * or this release's version for a Shenora.* package.
- *
- * A floor declared through a property is the PACKING machine's, not the kit's. `$(MauiVersion)` is the installed
- * workload's, so Shenora.Android and Shenora.iOS 0.17.0 required MAUI 10.0.110 because the release runner had just
- * installed it, where 0.16.0 required 10.0.20 — and an app on a 10.0.20 workload stopped restoring (NU1605).
- */
-function checkPackedDependencyFloors(outDir) {
-  const declared = new Map();
-  const props = fs.readFileSync(path.join(repo, 'src', 'Directory.Packages.props'), 'utf8');
-  for (const m of props.matchAll(/<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"/g)) declared.set(m[1], m[2]);
-
-  let ok = true;
-  for (const pkg of fs.readdirSync(outDir).filter((f) => f.endsWith('.nupkg')).sort()) {
-    const nuspec = zipEntryText(path.join(outDir, pkg), (name) => name.endsWith('.nuspec') && !name.includes('/'));
-    if (nuspec === null) { ok = false; console.error(`  ✖ ${pkg} has no .nuspec at its root`); continue; }
-    const wrong = [];
-    let count = 0;
-    for (const m of nuspec.matchAll(/<dependency\s+id="([^"]+)"\s+version="([^"]+)"/g)) {
-      const [, id, version] = m;
-      count++;
-      const want = id === 'Shenora' || id.startsWith('Shenora.') ? config.version : declared.get(id);
-      if (want === undefined) wrong.push(`${id} ${version}: not declared in src/Directory.Packages.props`);
-      else if (want.includes('$(')) wrong.push(`${id} ${version}: declared as ${want}, which is the packing machine's value, not the kit's — declare a literal`);
-      else if (version !== want) wrong.push(`${id} ${version}: the tree declares ${want}`);
-    }
-    if (wrong.length > 0) {
-      ok = false;
-      console.error(`  ✖ ${pkg} ships a dependency floor the tree does not declare:`);
-      for (const line of wrong) console.error(`      ${line}`);
-    } else {
-      console.log(`  ok  ${pkg}: ${count} dependency floor(s), each the declared one`);
-    }
-  }
-  return ok;
-}
-
 function evictGlobalCache() {
   const home = process.env.USERPROFILE || process.env.HOME;
   if (!home) { console.log('  (no home dir — skipped)'); return true; }
@@ -513,6 +346,35 @@ function evictGlobalCache() {
   }
   console.log(`  evicted ${evicted} cached package(s) for version ${config.version}`);
   return true;
+}
+
+/** Compile one of the Chromium engine's bindings from the tree and stage it for the package (chromium-natives.mjs). */
+function stageChromiumBinding(os, more) {
+  const output = path.join(repo, 'devtools', '_build', `chromium-${os.toLowerCase()}-release`);
+  if (!run('dotnet', bindingBuild(os, config.version, output, more))) return false;
+  console.log(`  staged ${path.relative(repo, stageBinding(os, output, staging))}`);
+  return true;
+}
+
+/** Say what a set of packages is and where its parts come from (package-origin.mjs); whether it could be published. */
+function reportOrigin(names) {
+  let found;
+  let whole;
+  try { const named = inspected(names); whole = named.whole; found = inspect(named.files, named); } catch (error) { console.error(`  ✖ ${error.message}`); return false; }
+  const { told, wrong } = found;
+  for (const line of told) console.log(`  ${line}`);
+  for (const line of wrong) console.error(`  ✖ ${line}`);
+  console.log(wrong.length === 0
+    ? `\n${whole ? "a whole release's packages" : 'these packages, taken alone,'}: each part is of the commit they name.`
+    : `\nnot shown to be a release's packages, for the ${wrong.length} reason(s) above. For trying them in an app on this machine, only a stand-in for that machine's own OS matters.`);
+  return wrong.length === 0;
+}
+
+/** Print what a check of the made packages looked at and found (packed.mjs); whether it found nothing wrong. */
+function report({ said, wrong }) {
+  for (const line of said) console.log(`  ok  ${line}`);
+  for (const line of wrong) console.error(`  ✖ ${line}`);
+  return wrong.length === 0;
 }
 
 // ---- doctor: the version story has ONE source (src/Directory.Build.props VersionPrefix).
@@ -1041,26 +903,6 @@ const TOOL_TFM = {
   // not check the Linux half of a claim this kit intends to keep making.
   'update-probe': 'net10.0',
 };
-// CMake is not on PATH on a stock Visual Studio box — VS bundles its own and never adds it. Looking
-// there before giving up is the difference between "works" and "install CMake first" for anyone whose
-// C++ toolchain came with VS, which on this family's machines is everyone.
-function resolveCmake() {
-  const onPath = spawnSync('cmake', ['--version'], { stdio: 'ignore', shell: false });
-  if (onPath.status === 0) return 'cmake';
-  const roots = [process.env['ProgramFiles'], process.env['ProgramFiles(x86)']].filter(Boolean);
-  for (const root of roots) {
-    const vs = path.join(root, 'Microsoft Visual Studio');
-    if (!fs.existsSync(vs)) continue;
-    for (const year of fs.readdirSync(vs)) {
-      for (const edition of ['Community', 'Professional', 'Enterprise', 'BuildTools']) {
-        const candidate = path.join(vs, year, edition,
-          'Common7', 'IDE', 'CommonExtensions', 'Microsoft', 'CMake', 'CMake', 'bin', 'cmake.exe');
-        if (fs.existsSync(candidate)) return candidate;
-      }
-    }
-  }
-  return null;
-}
 
 // Build the launcher's POSIX half with gcc, in a container, so a Windows box can prove the platform it
 // cannot compile. This exists because the alternative was learning it from a failed release: MSVC drags
@@ -1398,6 +1240,10 @@ switch (cmd) {
   }
 
   case 'pack': {
+    // The choice of native halves and the reading of a made package, tried on copies: it packs nothing.
+    if (args.includes('--check')) { run('node', [path.join(repo, 'devtools', 'scripts', 'pack-check.mjs')]); break; }
+    // Packages already made, here or anywhere: it packs nothing either.
+    if (args.includes('--inspect')) { process.exitCode = reportOrigin(args.filter((one) => !one.startsWith('--'))) ? 0 : 1; break; }
     if (!doctor({ fix: true })) { process.exitCode = 1; break; }
     const out = path.join(repo, ...config.packagesDir.split('/'));
     fs.rmSync(out, { recursive: true, force: true });
@@ -1452,25 +1298,75 @@ switch (cmd) {
       console.log('  skipped:');
       for (const p of skipped) {
         const why = artifactless.includes(p)
-          ? 'no CI artifacts staged — see the `launcher` workflow'
+          ? (p === 'src/Shenora.Chromium'
+            ? 'none of its native halves is staged — `dev.mjs cef-native --status`; Shenora.Windows from here then restores the PUBLISHED Shenora.Chromium of this version'
+            : 'no CI artifacts staged — see the `launcher` workflow')
           : (macPass ? 'not part of --mac' : 'needs macOS — see macOnlyPackableProjects');
         console.log(`    ${p}  (${why})`);
       }
     }
 
     let ok = true;
-    // The Chromium engine's macOS binding, which the package carries as runtimes/osx/lib because NuGet gives an app
-    // built for a RID that over lib/, the Windows binding; osx-x64 and osx-arm64 both fall back to osx, so one copy
-    // serves both, and a Windows app built with no RID, which carries every runtimes/ copy, carries one. Managed
-    // code, so it compiles here, into an artifacts path of its own as in verify; the macOS helper is built on a Mac.
+    // What goes into the packages and is not known to be this tree's, said last, where the packages are listed. Said and not
+    // refused: a machine cannot build another OS's, and a package good for this one is what a dev box packs for.
+    const doubtful = [];
+    // A release packs what its jobs delivered, built from the commit it releases, and builds none of it over again. It is every
+    // package, of that commit and nothing else, and what is short of that stops it here: a registry takes no version twice.
+    const release = process.env.SHENORA_RELEASE === '1';
+    const edited = uncommitted(release ? config.derivedVersionFiles : []);
+    if (release && (skipped.length || edited.length)) {
+      console.error('\nthis is no release:');
+      for (const p of skipped) console.error(`    ${p} would be left out`);
+      for (const file of edited) console.error(`    ${file} is not as the commit has it`);
+      process.exitCode = 1;
+      break;
+    }
+    // Packages of edited sources say so where they name their commit (the .nuspec, each assembly's version): a dev box packs under the
+    // version of the last release, and these were otherwise not to be told from it.
+    const revision = edited.length && !release ? dirtyRevision() : [];
+    if (selected.includes('src/Shenora.Launcher')) {
+      const natives = launcherNatives.look();
+      if (natives.missing.length || (release && natives.doubtful.length)) {
+        console.error('\nShenora.Launcher cannot be packed:');
+        for (const { file, why, hint } of [...natives.missing, ...natives.doubtful]) console.error(`    ${file}: ${why}  (${hint})`);
+        if (!release) console.error('  Without src/Shenora.Launcher/artifacts, `pack` leaves this package out and makes the others.');
+        process.exitCode = 1;
+        break;
+      }
+      for (const { packed, why, hint } of natives.doubtful) doubtful.push(`Shenora.Launcher's ${packed}: ${why} (${hint})`);
+    }
     if (selected.includes('src/Shenora.Chromium')) {
-      ok = step("stage the Chromium engine's macOS binding", () => stageChromiumBinding('MacOS', ['osx']));
-      // Linux's the same way: linux-x64 and linux-arm64 both fall back to runtimes/linux.
-      ok = step("stage the Chromium engine's Linux binding", () => stageChromiumBinding('Linux', ['linux'])) && ok;
+      // The staged native halves are as old as their last build. Those of another tree are built again here where this OS can.
+      const natives = await ready(staging, {
+        rids: release ? [] : buildable(),
+        build: (rid, why) => step(`build the ${rid} native half again (${why})`,
+          () => run('node', [path.join(repo, 'devtools', 'scripts', 'cef-native.mjs'), '--rid', rid])),
+      });
+      if (natives.missing.length) {
+        // The csproj's own refusal, before the minutes the other packages take: a feed without this one gives Shenora.Windows the
+        // published Shenora.Chromium of the same version.
+        console.error(`\nShenora.Chromium cannot be packed: ${natives.missing.length} of its native files are not staged.`);
+        for (const { file, why, hint } of natives.missing) console.error(`    ${file}: ${why}  (${hint})`);
+        console.error('  For trying them in an app, `dev.mjs candidate` makes a set with stand-ins for those.');
+        process.exitCode = 1;
+        break;
+      }
+      if (release && natives.doubtful.length) {
+        console.error("\nShenora.Chromium cannot be released: these natives are not known to be this commit's.");
+        for (const { file, why } of natives.doubtful) console.error(`    ${file}: ${why}`);
+        process.exitCode = 1;
+        break;
+      }
+      for (const { packed, why, hint } of natives.doubtful) doubtful.push(`Shenora.Chromium's ${packed}: ${why} (${hint})`);
+      // The macOS and Linux bindings, which the package carries as runtimes/osx/lib and runtimes/linux/lib because NuGet gives an
+      // app built for a RID those over lib/, the Windows binding; both RIDs of an OS fall back to the one copy, and a Windows app
+      // built with no RID, which carries every runtimes/ copy, carries one of each. Managed code, so it is always compiled here.
+      ok = step("stage the Chromium engine's macOS binding", () => stageChromiumBinding('MacOS', revision));
+      ok = step("stage the Chromium engine's Linux binding", () => stageChromiumBinding('Linux', revision)) && ok;
     }
     for (const proj of selected) {
       ok = step(`pack ${proj}`, () => run('dotnet', ['pack', proj, '-c', 'Release', '-o', out,
-        `-p:Version=${config.version}`, '-v', 'minimal', '-clp:ErrorsOnly'], { env: packEnv })) && ok;
+        `-p:Version=${config.version}`, ...revision, '-v', 'minimal', '-clp:ErrorsOnly'], { env: packEnv })) && ok;
     }
     // The npm package belongs to the default pass — `--mac` produces NuGet only, so the two passes
     // cannot both emit a tarball and leave the publish step guessing which is current.
@@ -1489,8 +1385,10 @@ switch (cmd) {
         ok = ok && step(`npm pack (${name})`, () => runNpm(`pack --pack-destination "${out}"`, { cwd: abs }));
       }
     }
-    if (ok) ok = step('build assets the targets NAME are inside the package', () => checkPackagedBuildAssets(out));
-    if (ok) ok = step('every dependency floor is the declared one', () => checkPackedDependencyFloors(out));
+    if (ok) ok = step('build assets the targets NAME are inside the package', () => report(buildAssets(packagesIn(out))));
+    if (ok) ok = step('the Chromium package carries what was staged', () => report(chromiumNatives(packagesIn(out), staging)));
+    if (ok) ok = step('every dependency floor is the declared one', () => report(dependencyFloors(packagesIn(out), config.version)));
+    if (ok && release) ok = step("the set is one release's, whole, and each part its commit's", () => reportOrigin([]));
     if (ok) ok = step('evict stale Shenora.* from the NuGet global cache', () => evictGlobalCache());
     if (ok) {
       console.log('\npacked:');
@@ -1498,6 +1396,11 @@ switch (cmd) {
         const sha = createHash('sha256').update(fs.readFileSync(path.join(out, f))).digest('hex');
         console.log(`  ${f}  sha256=${sha}`);
       }
+      if (doubtful.length) {
+        console.log(`\n⚠ packed, and not known to be this tree's:`);
+        for (const line of doubtful) console.log(`    ${line}`);
+      }
+      if (!release) console.log('\n`dev.mjs pack --inspect` says whether they could be a release, and where each part comes from.');
     }
     process.exitCode = ok ? 0 : 1;
     break;
@@ -1815,7 +1718,15 @@ switch (cmd) {
 
   case 'launcher': {
     if (args.includes('--posix')) { runPosixLauncherBuild(); break; }
-    const cmake = resolveCmake();
+    // `--stage <binary> <rid> [folder]`: into the folder the package packs from, with the record of the sources it was built from. For
+    // release.yml's launcher jobs, which build and test one RID each.
+    if (args[0] === '--stage') {
+      const [, binary, rid, folder] = args;
+      if (!binary || !rid) { console.error('usage: node devtools/dev.mjs launcher --stage <binary> <rid> [folder]'); process.exitCode = 1; break; }
+      console.log(`staged ${path.relative(repo, launcherNatives.stage(binary, rid, folder && path.resolve(folder)))}`);
+      break;
+    }
+    const cmake = findCmake();
     if (!cmake) {
       console.error('cmake not found. Install CMake, or use the one bundled with Visual Studio '
         + '(Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin). The release workflow builds both '

@@ -78,7 +78,7 @@
     <_ShenoraNative Condition="'$(_ShenoraNative)' == ''">shenora_chromium_shim.dll</_ShenoraNative>
     <ShenoraChromiumShim Condition="'$(ShenoraChromiumShim)' == '' and Exists('$(MSBuildThisFileDirectory)..\tools')">$(MSBuildThisFileDirectory)..\tools\$(RuntimeIdentifier)\native\$(_ShenoraNative)</ShenoraChromiumShim>
     <ShenoraChromiumShim Condition="'$(ShenoraChromiumShim)' == ''">$(MSBuildThisFileDirectory)..\artifacts\runtimes\$(RuntimeIdentifier)\native\$(_ShenoraNative)</ShenoraChromiumShim>
-    <!-- Linux, for a startup screen (D103): the starter that runs in front of the app's apphost and draws it. -->
+    <!-- Linux and macOS, for a startup screen (D103): the starter that runs in front of the app's apphost, and draws the screen. -->
     <ShenoraChromiumStarter Condition="'$(ShenoraChromiumStarter)' == '' and Exists('$(MSBuildThisFileDirectory)..\tools')">$(MSBuildThisFileDirectory)..\tools\$(RuntimeIdentifier)\native\shenora_chromium_starter</ShenoraChromiumStarter>
     <ShenoraChromiumStarter Condition="'$(ShenoraChromiumStarter)' == ''">$(MSBuildThisFileDirectory)..\artifacts\runtimes\$(RuntimeIdentifier)\native\shenora_chromium_starter</ShenoraChromiumStarter>
   </PropertyGroup>
@@ -181,6 +181,7 @@
       <Executable ParameterType="System.String" Required="true" />
       <From ParameterType="System.String" />
       <AppendOnly ParameterType="System.Boolean" />
+      <ResourceFolder ParameterType="System.String" />
       <StartupScreen ParameterType="System.String" />
       <StartupScreenWidth ParameterType="System.String" />
       <StartupScreenHeight ParameterType="System.String" />
@@ -208,6 +209,8 @@ public sealed class ShenoraChromiumStampLauncher : Task
     public string From { get; set; }
     // Linux: Executable is the starter, which takes the screen on the end of its file (AppendStarter) and no resources.
     public bool AppendOnly { get; set; }
+    // macOS: the Resources folder of the screen's own bundle, which takes the screen as two files; nothing is written to Executable.
+    public string ResourceFolder { get; set; }
     public string StartupScreen { get; set; }
     public string StartupScreenWidth { get; set; }
     public string StartupScreenHeight { get; set; }
@@ -247,6 +250,7 @@ public sealed class ShenoraChromiumStampLauncher : Task
         // Absolute before any native call: a relative path is resolved by each API its own way (LoadLibraryEx by its
         // search order, not the project's folder), and the stamp failed with error 2 on a path the checks below found.
         Executable = Path.GetFullPath(Executable);
+        if (!string.IsNullOrEmpty(ResourceFolder)) return string.IsNullOrEmpty(StartupScreen) || WriteScreenFiles();
         if (AppendOnly) return string.IsNullOrEmpty(StartupScreen) || AppendStarter();
         From = Path.GetFullPath(From);
         if (!File.Exists(Executable) || !File.Exists(From)) { Log.LogMessage(MessageImportance.Low, "Nothing to stamp: {0} or {1} is missing.", Executable, From); return true; }
@@ -320,6 +324,20 @@ public sealed class ShenoraChromiumStampLauncher : Task
             stream.Write(magic, 0, magic.Length);
         }
         Log.LogMessage(MessageImportance.Low, "{0} now carries its startup screen ({1} + {2} bytes).", Path.GetFileName(Executable), text.Length, png.Length);
+        return true;
+    }
+
+    // The macOS starter's screen (starter_mac.mm): the same description and picture as two files of the screen's bundle, which its signature
+    // seals. Not the Linux stamp: a Mach-O with bytes after its last segment cannot be signed.
+    private bool WriteScreenFiles()
+    {
+        var add = new List<Resource>();
+        if (!AddStartupScreen(add)) return false;
+        var folder = Path.GetFullPath(ResourceFolder);
+        Directory.CreateDirectory(folder);
+        File.WriteAllBytes(Path.Combine(folder, "startup-screen.txt"), add[0].Data);
+        File.WriteAllBytes(Path.Combine(folder, "startup-screen.png"), add[1].Data);
+        Log.LogMessage(MessageImportance.Low, "{0} now holds the startup screen ({1} + {2} bytes).", folder, add[0].Data.Length, add[1].Data.Length);
         return true;
     }
 
@@ -519,8 +537,8 @@ public sealed class ShenoraChromiumStampLauncher : Task
            Text="ShenoraChromiumStartupScreenCorners must be Rounded or Square, not '$(ShenoraChromiumStartupScreenCorners)'." />
     <Error Condition="'$(ShenoraChromiumStartupScreen)' != '' and '$(ShenoraChromiumStartupScreenMonitor)' != '' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(ShenoraChromiumStartupScreenMonitor)', '^(?i:cursor|primary)$'))"
            Text="ShenoraChromiumStartupScreenMonitor must be Cursor or Primary, not '$(ShenoraChromiumStartupScreenMonitor)'." />
-    <Warning Condition="'$(ShenoraChromiumStartupScreen)' != '' and '$(ShenoraChromiumLayout)' == 'true' and $(ShenoraCefPlatform.StartsWith('macos'))"
-             Text="ShenoraChromiumStartupScreen is drawn on Windows and Linux only, so this $(RuntimeIdentifier) app shows none." />
+    <Error Condition="'$(ShenoraChromiumStartupScreen)' != '' and '$(ShenoraChromiumLayout)' == 'true' and $(ShenoraCefPlatform.StartsWith('macos')) and !Exists('$(ShenoraChromiumStarter)')"
+           Text="The kit's macOS starter, which draws the startup screen, is missing at $(ShenoraChromiumStarter). The package carries it for osx-x64 and osx-arm64; in this repo, `node devtools/dev.mjs cef-native --rid $(RuntimeIdentifier)` builds and stages it, on a Mac." />
     <Error Condition="'$(ShenoraChromiumStartupScreen)' != '' and '$(ShenoraChromiumLayout)' == 'true' and $(ShenoraCefPlatform.StartsWith('linux')) and !Exists('$(ShenoraChromiumStarter)')"
            Text="The kit's Linux starter, which draws the startup screen, is missing at $(ShenoraChromiumStarter). The package carries it for linux-x64 and linux-arm64; in this repo, `node devtools/dev.mjs cef-native --rid $(RuntimeIdentifier)` builds and stages it, on Linux, with the X11 headers." />
     <Error Condition="'$(ShenoraChromiumEnginePath)' != '' and !Exists('$(ShenoraCefDist)\Release')"
@@ -946,7 +964,29 @@ public sealed class ShenoraChromiumStampLauncher : Task
     <Warning Condition="'$(_ShenoraMissingLocales)' != ''"
              Text="ShenoraChromiumLocales names $(_ShenoraMissingLocales), for which CEF $(ShenoraCefBuild) has no locale: CEF's names are like en-GB, zh-CN, pt-BR and fr." />
     <Copy SourceFiles="@(_ShenoraAppFiles)" DestinationFolder="$(_ShenoraContents)/MacOS/%(RecursiveDir)" SkipUnchangedFiles="true" />
-    <Copy SourceFiles="$(_ShenoraMacFrom)$(AssemblyName)" DestinationFiles="$(_ShenoraContents)/MacOS/$(_ShenoraAppExe)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(ShenoraChromiumStartupScreen)' == ''" SourceFiles="$(_ShenoraMacFrom)$(AssemblyName)" DestinationFiles="$(_ShenoraContents)/MacOS/$(_ShenoraAppExe)" SkipUnchangedFiles="true" />
+    <!-- With a startup screen (D103) the bundle's executable is the starter, which becomes the apphost beside it (<App>.App, copied above),
+         and the same binary is the screen, a background app of its own under Frameworks with the picture in its Resources. Sign that one
+         with the helpers, before the bundle around it. -->
+    <PropertyGroup>
+      <_ShenoraScreenName>$(_ShenoraAppExe) Startup Screen</_ShenoraScreenName>
+      <_ShenoraScreenBundle>$(_ShenoraContents)/Frameworks/$(_ShenoraScreenName).app</_ShenoraScreenBundle>
+    </PropertyGroup>
+    <!-- A screen an earlier build laid out, for an app that has since dropped it. -->
+    <RemoveDir Condition="'$(ShenoraChromiumStartupScreen)' == ''" Directories="$(_ShenoraScreenBundle)" />
+    <Copy Condition="'$(ShenoraChromiumStartupScreen)' != ''" SourceFiles="$(ShenoraChromiumStarter);$(ShenoraChromiumStarter)"
+          DestinationFiles="$(_ShenoraContents)/MacOS/$(_ShenoraAppExe);$(_ShenoraScreenBundle)/Contents/MacOS/$(_ShenoraScreenName)" SkipUnchangedFiles="true" />
+    <Exec Condition="'$(ShenoraChromiumStartupScreen)' != ''"
+          Command="chmod 755 &quot;$(_ShenoraContents)/MacOS/$(_ShenoraAppExe)&quot; &quot;$(_ShenoraContents)/MacOS/$(AssemblyName)&quot; &quot;$(_ShenoraScreenBundle)/Contents/MacOS/$(_ShenoraScreenName)&quot;" />
+    <ShenoraChromiumStampLauncher Condition="'$(ShenoraChromiumStartupScreen)' != ''" Executable="$(_ShenoraScreenBundle)/Contents/MacOS/$(_ShenoraScreenName)"
+                                  ResourceFolder="$(_ShenoraScreenBundle)/Contents/Resources"
+                                  StartupScreen="$(ShenoraChromiumStartupScreen)" StartupScreenWidth="$(ShenoraChromiumStartupScreenWidth)"
+                                  StartupScreenHeight="$(ShenoraChromiumStartupScreenHeight)" StartupScreenBackground="$(ShenoraChromiumStartupScreenBackground)"
+                                  StartupScreenProgressBar="$(ShenoraChromiumStartupScreenProgressBar)" StartupScreenProgressColor="$(ShenoraChromiumStartupScreenProgressColor)"
+                                  StartupScreenCorners="$(ShenoraChromiumStartupScreenCorners)" StartupScreenMonitor="$(ShenoraChromiumStartupScreenMonitor)"
+                                  StartupScreenTimeoutSeconds="$(ShenoraChromiumStartupScreenTimeoutSeconds)" />
+    <ShenoraMacPlist Condition="'$(ShenoraChromiumStartupScreen)' != ''" File="$(_ShenoraScreenBundle)/Contents/Info.plist" Executable="$(_ShenoraScreenName)"
+                     Identifier="$(ShenoraChromiumBundleId).startup-screen" Version="$(_ShenoraBundleVersion)" Helper="true" />
     <!-- The app's icon, an .icns (ShenoraChromiumBundleIcon), in the bundle's Resources where CFBundleIconFile names it:
          without one the Dock and Finder show a generic app. The Windows layout takes ApplicationIcon instead. -->
     <Copy Condition="'$(ShenoraChromiumBundleIcon)' != ''" SourceFiles="$(ShenoraChromiumBundleIcon)"

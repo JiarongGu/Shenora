@@ -4,14 +4,19 @@
 //   node devtools/dev.mjs cef-native --rid win-arm64  → …/runtimes/win-arm64/native/…, cross-compiled from x64
 //   node devtools/dev.mjs cef-native --rid osx-x64    → …/runtimes/osx-x64/native/shenora_chromium_helper, on a Mac
 //   node devtools/dev.mjs cef-native --rid linux-x64  → …/runtimes/linux-x64/native/shenora_chromium_helper, on Linux
+//   node devtools/dev.mjs cef-native --status         → what is staged, and whether it is this tree's; builds nothing
 //
 // That staging folder is what the package packs (gitignored, never committed, like the launcher's), and what
 // the app-build targets fall back to for an app in this repo that references the project rather than the package.
+// `built-from.json` beside each RID's natives records what they were built from, which is how `pack` and `consumer` tell them from
+// another tree's (chromium-natives.mjs) and build again what this machine can; an app in this repo takes what is staged as it is.
+// `--out <folder>` stages under another folder and leaves that one alone (consumer.mjs).
 //
 // Windows: the shim CEF's bootstrap.exe loads. It needs CMake (on PATH, or the copy Visual Studio ships), MSVC for
 // the target (win-arm64 needs Visual Studio's "C++ ARM64 build tools" component), the pinned CEF build for the RID
 // (downloaded and SHA-1-checked by cef-cache.mjs), and the .NET SDK's static nethost for the RID.
-// macOS: the helper every CEF subprocess runs, built with clang against no headers, on a Mac.
+// macOS: the helper every CEF subprocess runs, built with clang against no headers, on a Mac, and the starter an app with a startup
+// screen has as its bundle's executable (D103): Objective-C++ over AppKit and the launcher's pixel code, with Xcode's command line tools.
 // Linux: the same helper's twin, built with gcc against no headers, on Linux (linux-arm64 cross-compiles with
 // aarch64-linux-gnu-gcc from an x64 host), and the starter an app with a startup screen runs in front of its apphost (D103): C++ over
 // the update launcher's own window and pixel code, so it needs a C++ compiler of the same family as CC and the X11 headers
@@ -20,28 +25,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { distribution, fail, main, pin, project, repo, run } from './cef-cache.mjs';
-
-/**
- * The RIDs this builds for: CEF's platform name, the compiler's architecture, and the machine the binary must
- * turn out to be — a PE Machine on Windows, a Mach-O CPU type on macOS, an ELF e_machine on Linux.
- */
-const targets = {
-  'win-x64': { os: 'win32', platform: 'windows64', arch: 'x64', machine: 0x8664 },
-  'win-arm64': { os: 'win32', platform: 'windowsarm64', arch: 'ARM64', machine: 0xaa64 },
-  'osx-x64': { os: 'darwin', platform: 'macosx64', arch: 'x86_64', machine: 0x01000007 },
-  'osx-arm64': { os: 'darwin', platform: 'macosarm64', arch: 'arm64', machine: 0x0100000c },
-  'linux-x64': { os: 'linux', platform: 'linux64', arch: 'x64', machine: 0x3e },
-  'linux-arm64': { os: 'linux', platform: 'linuxarm64', arch: 'arm64', machine: 0xb7 },
-};
-
-/** What the binary was really compiled for, whatever the build said: a PE's Machine, a Mach-O's CPU type, or an ELF's
- * e_machine. */
-function machineOf(binary) {
-  const bytes = fs.readFileSync(binary);
-  if (bytes.readUInt32BE(0) === 0x7f454c46) return bytes.readUInt16LE(18);
-  if (bytes.readUInt32LE(0) === 0xfeedfacf) return bytes.readUInt32LE(4);
-  return bytes.readUInt16LE(bytes.readUInt32LE(0x3c) + 4);
-}
+import { inputsOf, machineOf, record, required, sourcesOf, staging, stateOf, targets } from './chromium-natives.mjs';
 
 /** The macOS or Linux helper: one C file, no CEF headers; on macOS the oldest macOS CEF supports. */
 function buildHelper(rid, os, arch) {
@@ -49,9 +33,10 @@ function buildHelper(rid, os, arch) {
   fs.mkdirSync(build, { recursive: true });
   const binary = path.join(build, 'shenora_chromium_helper');
   const flags = ['-O2', '-Wall', '-Wextra', '-Werror', `-DCEF_API_VERSION=${pin.apiVersion}`, '-o', binary];
+  const sources = sourcesOf(os).shenora_chromium_helper.map((file) => path.join(repo, file));
   const compile = os === 'darwin'
-    ? run('clang', [...flags, '-arch', arch, '-mmacosx-version-min=12.0', path.join(project, 'native', 'helper_mac.c')])
-    : run(...linuxCompiler(arch, [...flags, path.join(project, 'native', 'helper_linux.c'), '-ldl']));
+    ? run('clang', [...flags, '-arch', arch, '-mmacosx-version-min=12.0', ...sources])
+    : run(...linuxCompiler(arch, [...flags, ...sources, '-ldl']));
   if (compile.status !== 0) fail(`build failed:\n${compile.stdout}${compile.stderr}`);
   return binary;
 }
@@ -74,20 +59,35 @@ function linuxCxx(arch) {
   return [command, own];
 }
 
+/**
+ * A folder with the X11 headers and nothing else, for the compiler to look in: SHENORA_X11_INCLUDE's, else the machine's. Never
+ * /usr/include itself: `zig c++ -target …-gnu.2.28`, which the release builds with, leaves it out (it builds for a glibc of its own),
+ * and given it whole would take the machine's glibc headers for that one's.
+ */
+function x11Include(build) {
+  const headers = path.join(process.env.SHENORA_X11_INCLUDE ?? '/usr/include', 'X11');
+  if (!fs.existsSync(path.join(headers, 'Xlib.h'))) return [];   // the compiler then says what is missing, and buildStarter where from
+  const only = path.join(build, 'x11');
+  fs.rmSync(only, { recursive: true, force: true });
+  fs.mkdirSync(only, { recursive: true });
+  fs.symlinkSync(headers, path.join(only, 'X11'));
+  return [`-I${only}`];
+}
+
+/** A starter's sources, each with the warnings it is held to: stb_image is third-party code, and its warnings are not ours. */
+const starterSources = (os) => sourcesOf(os).shenora_chromium_starter
+  .map((file) => [path.join(repo, file), path.posix.basename(file) === 'png_stb.cpp' ? ['-w'] : ['-Wall', '-Wextra', '-Werror']]);
+
 /** The Linux starter: starter_linux.cpp with the launcher's screen code, statically linked against the C++ runtime. */
 function buildStarter(rid, arch) {
   const build = path.join(repo, 'devtools', '_build', 'cef-native', rid);
   const binary = path.join(build, 'shenora_chromium_starter');
   const launcher = path.join(project, '..', 'Shenora.Launcher');
   const [cxx, own] = linuxCxx(arch);
-  const include = [`-I${path.join(launcher, 'include')}`, `-I${path.join(project, 'native')}`, ...(process.env.SHENORA_X11_INCLUDE ? [`-I${process.env.SHENORA_X11_INCLUDE}`] : [])];
+  const include = [`-I${path.join(launcher, 'include')}`, `-I${path.join(project, 'native')}`, ...x11Include(build)];
   const common = [...own, '-std=c++17', '-O2', '-DSHENORA_HAVE_X11=1', ...include];
   const objects = [];
-  for (const [source, flags] of [[path.join(project, 'native', 'starter_linux.cpp'), ['-Wall', '-Wextra', '-Werror']],
-    [path.join(launcher, 'src', 'startup_screen_compose.cpp'), ['-Wall', '-Wextra', '-Werror']],
-    [path.join(launcher, 'src', 'startup_screen_x11.cpp'), ['-Wall', '-Wextra', '-Werror']],
-    // stb_image is third-party code: its warnings are not ours.
-    [path.join(launcher, 'src', 'png_stb.cpp'), ['-w']]]) {
+  for (const [source, flags] of starterSources('linux')) {
     const object = path.join(build, `${path.basename(source)}.o`);
     const compile = run(cxx, [...common, ...flags, '-c', source, '-o', object]);
     if (compile.status !== 0)
@@ -95,9 +95,29 @@ function buildStarter(rid, arch) {
 ${compile.stdout}${compile.stderr}`);
     objects.push(object);
   }
-  const link = run(cxx, [...own, '-o', binary, ...objects, '-ldl', '-lpthread']);
+  const link = run(cxx, [...own, '-s', '-o', binary, ...objects, '-ldl', '-lpthread']);   // no symbols: every app with a screen carries it
   if (link.status !== 0) fail(`the starter did not link:
 ${link.stdout}${link.stderr}`);
+  return binary;
+}
+
+/** The macOS starter and its screen, one binary: starter_mac.mm and the AppKit panel over the launcher's pixel code. */
+function buildMacStarter(rid, arch) {
+  const build = path.join(repo, 'devtools', '_build', 'cef-native', rid);
+  const binary = path.join(build, 'shenora_chromium_starter');
+  const launcher = path.join(project, '..', 'Shenora.Launcher');
+  const target = ['-arch', arch, '-mmacosx-version-min=12.0'];
+  const common = [...target, '-std=c++17', '-O2', `-I${path.join(launcher, 'include')}`, `-I${path.join(project, 'native')}`];
+  const objects = [];
+  for (const [source, flags] of starterSources('darwin')) {
+    const object = path.join(build, `${path.basename(source)}.o`);
+    const compile = run('clang++', [...common, ...(source.endsWith('.mm') ? ['-fobjc-arc'] : []), ...flags, '-c', source, '-o', object]);
+    if (compile.status !== 0) fail(`the starter's ${path.basename(source)} did not build:\n${compile.stdout}${compile.stderr}`);
+    objects.push(object);
+  }
+  const frameworks = ['Foundation', 'AppKit', 'QuartzCore', 'CoreGraphics'].flatMap((name) => ['-framework', name]);
+  const link = run('clang++', [...target, '-o', binary, ...objects, ...frameworks]);
+  if (link.status !== 0) fail(`the starter did not link:\n${link.stdout}${link.stderr}`);
   return binary;
 }
 
@@ -155,6 +175,14 @@ function ridArgument() {
   return rid;
 }
 
+/** Where the result goes: the package's staging folder, unless `--out` names another. */
+function outArgument() {
+  const at = process.argv.indexOf('--out');
+  if (at < 0) return staging;
+  if (!process.argv[at + 1]) fail('--out needs a folder.');
+  return path.resolve(process.argv[at + 1]);
+}
+
 /** The Windows shim, through CMake and MSVC. */
 async function buildShim(rid, platform, arch) {
   const cef = path.join(await distribution(platform), 'cef');
@@ -169,23 +197,37 @@ async function buildShim(rid, platform, arch) {
   return path.join(build, 'Release', 'shenora_chromium_shim.dll');
 }
 
+/** What is staged for the package, against this tree. */
+function status(out) {
+  const words = { current: "this tree's", missing: 'not there' };
+  for (const one of required().filter(({ native }) => native)) {
+    const { state, why } = stateOf(out, one);
+    console.log(`  ${one.file.padEnd(62)} ${words[state] ?? why}${state === 'current' ? '' : `  (${one.hint})`}`);
+  }
+}
+
 await main('cef-native', async () => {
+  const out = outArgument();
+  if (process.argv.includes('--status')) return status(out);
   const rid = ridArgument();
   const { os, platform, arch, machine } = targets[rid];
   if (process.platform !== os) fail(`${rid} builds on ${{ darwin: 'a Mac', linux: 'Linux' }[os] ?? 'Windows'}; this is ${process.platform}.`);
+  const inputs = inputsOf(rid);   // before the build: a source saved during it is then a difference, not a match
   const binary = os === 'win32' ? await buildShim(rid, platform, arch) : buildHelper(rid, os, arch);
   if (!fs.existsSync(binary)) fail(`the build reported success but ${binary} is missing.`);
-  const starter = os === 'linux' ? buildStarter(rid, arch) : null;
+  const starter = os === 'linux' ? buildStarter(rid, arch) : os === 'darwin' ? buildMacStarter(rid, arch) : null;
   // A stale build directory configured for another architecture builds that one and succeeds.
-  if (machineOf(binary) !== machine)
-    fail(`${binary} is machine 0x${machineOf(binary).toString(16)}, not ${rid}'s 0x${machine.toString(16)}; delete its build folder and build again.`);
-  const staged = path.join(project, 'artifacts', 'runtimes', rid, 'native');
+  for (const file of starter ? [binary, starter] : [binary]) {
+    const found = machineOf(fs.readFileSync(file));
+    if (found !== machine) fail(`${file} is machine 0x${found?.toString(16) ?? '?'}, not ${rid}'s 0x${machine.toString(16)}; delete its build folder and build again.`);
+  }
+  const staged = path.join(out, 'runtimes', rid, 'native');
   fs.mkdirSync(staged, { recursive: true });
   fs.copyFileSync(binary, path.join(staged, path.basename(binary)));
   if (starter) {
-    if (machineOf(starter) !== machine) fail(`${starter} is machine 0x${machineOf(starter).toString(16)}, not ${rid}'s 0x${machine.toString(16)}; delete its build folder and build again.`);
     fs.copyFileSync(starter, path.join(staged, path.basename(starter)));
     console.log(`cef-native: ${path.relative(repo, path.join(staged, path.basename(starter)))} (${(fs.statSync(starter).size / 1024).toFixed(0)} KB, ${rid})`);
   }
+  record(out, rid, inputs);
   console.log(`cef-native: ${path.relative(repo, path.join(staged, path.basename(binary)))} (${(fs.statSync(binary).size / 1024).toFixed(0)} KB, ${rid}, CEF API ${pin.apiVersion})`);
 });

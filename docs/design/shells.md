@@ -395,7 +395,27 @@ from the X server): its window (WM_CLASS `ShenoraStartupScreen`) was on the disp
 asked, and gone within seconds of the app's window, closed by the app and not by the 60 s timeout; the starter ended with status 0 when the
 window was closed; and with `--startup-screen` on the command line none was drawn. Not seen: a real GNOME or KDE session, a display scale other
 than 1, a Wayland-only session, and linux-arm64. The starter is a C++ build over the launcher's sources (`dev.mjs cef-native`, which needs a C++
-compiler of CC's family and the X11 headers: libx11-dev, libxrandr-dev), statically linked against the C++ runtime (2.7 MB with zig's).
+compiler of CC's family and the X11 headers: libx11-dev, libxrandr-dev), statically linked against the C++ runtime (0.3 MB with zig's, stripped).
+
+## The Chromium shell's startup screen on macOS
+
+The same option lays one native binary, `shenora_chromium_starter` (`starter_mac.mm`, `startup_screen_mac.mm`), out twice in the bundle, and it
+takes its half from the name it runs under (D103):
+
+```
+<App>.app/Contents/MacOS/<App>                              the starter: CFBundleExecutable
+<App>.app/Contents/MacOS/<App>.App                          the .NET apphost
+<App>.app/Contents/Frameworks/<App> Startup Screen.app      the screen: LSUIElement, <bundle id>.startup-screen
+    Contents/Resources/startup-screen.txt, .png             the description and the picture
+```
+
+The starter spawns the screen with its own pid, then `exec`s the apphost with `--startup-screen <the screen's pid>`: the app has the pid
+LaunchServices launched, and the screen is its child. `StartupScreen.Close` asks `waitpid` whether that pid is still a running child, sends
+SIGTERM, and collects it on the pool. The screen also ends at its timeout, and when its parent is no longer the app. It is a borderless,
+non-activating `NSPanel` with the launcher's pixels in two layers (the picture; the bar's rows, replaced each frame), centred in the
+`visibleFrame` of the cursor's screen or the primary one. With no window server session, no screen in the bundle, or `--startup-screen` already
+given there is none, and the app starts the same. The process now runs `<App>.App`, so `MacPlatform.Helper` drops that suffix to find the CEF
+helpers, which carry the bundle's name. **Not yet compiled or run on a Mac.**
 
 ## The Chromium shell's splash
 
@@ -405,7 +425,7 @@ takes, the main window's render area, and leaves the window's frame to the windo
 minimizes and closes from the moment CEF shows it.
 
 ```
-(the shim on Windows, the starter on Linux, before all of it: an opt-in startup screen, D103 — below)
+(the shim on Windows, the starter on Linux and macOS, before all of it: an opt-in startup screen, D103 — below)
 UseChromium        ← with a Card, CEF is NOT started early (D87's exception); with none it is
 Run: gate          ← a launch turned away shows nothing
      SplashSession.Start  ← setup; the card, if any (once it is on screen, a launcher's startup screen goes, D94);

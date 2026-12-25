@@ -73,6 +73,9 @@ at the first list and missed five more breaking changes.
   is slow) or `Unresponsive` (the page is there and stuck). **`SessionController.NavigateUntilInteractiveAsync`** comes back as soon as
   a person can use the page, where one image whose server never answers held `NavigateAsync` for its 30 s. Both engines; an
   `ISessionBrowser` of your own raises the new `DocumentStarted` for it, and works as before without.
+- **`Shenora.Chromium` and `Shenora.Launcher` say what their native files were built from**: `built-from/<rid>/built-from.json` in the
+  package holds a hash of each file and of each of its sources, as they are at the commit the package names. Nothing of it reaches
+  an app's output.
 - **`InteractiveSession.ClearProfileAsync`** waits for a session that has just ended to let its profile go. `ClearProfile`
   right after one was refused nearly every time.
 - **`useShenoraInvoke(module, type)`: one slow request with progress, a stop button and an honest ending.** It returns
@@ -89,12 +92,18 @@ at the first list and missed five more breaking changes.
   `NotificationPump.Flush(send)`, which replaces a `TryDrainBatch` and a send; `NotificationPumpReport.Unsent` counts it.
 - **`store.refresh()`** asks for the snapshot again, for instance after a long absence, and `useShenoraQuery` takes
   `timeoutMs`.
+- **A macOS Chromium app can have a startup screen without the update launcher** (`<ShenoraChromiumStartupScreen>`, D103, the same
+  properties as on Windows and Linux; the build warned and drew none before). The bundle's executable becomes the kit's starter, which starts
+  the screen as a background app of its own (`Contents/Frameworks/<App> Startup Screen.app`, no Dock icon) and then becomes the app
+  (`<App>.App` beside it) by `exec`, so the app keeps the process id macOS launched. The app closes the screen at its first window; it also
+  ends at its timeout, or with the app. **Sign `<App> Startup Screen.app` as you sign the CEF helpers**, before the bundle around it. The package
+  carries `shenora_chromium_starter` for osx-x64 and osx-arm64. Written without a Mac: not yet compiled or run on one.
 - **A Linux Chromium app can have a startup screen without the update launcher** (`<ShenoraChromiumStartupScreen>`, D103, the Windows
   option's own properties). The build lays the kit's starter out as `<App>` with the screen stamped on the end of its file, and the apphost as
   `<App>.App` beside it (in `lib/` with `ShenoraChromiumPublishFolders`): it draws the update launcher's X11 screen, starts the app with
   `--startup-screen <window id>`, which the app closes at its first window, and ends with the app's status, forwarding its signals; with no
   stamp, no display, or `--startup-screen` already given (the launcher's screen is up) it just runs the app. The package carries
-  `shenora_chromium_starter` for linux-x64 and linux-arm64 beside the helper; a macOS app still shows none (the build says so). Run on real CEF
+  `shenora_chromium_starter` for linux-x64 and linux-arm64 beside the helper. Run on real CEF
   under openbox on Xvfb: up before the app's window, the 300x180 asked for, gone at the app's first window and not at the timeout; a real
   GNOME or KDE session and linux-arm64 are unrun.
 - **A Linux Chromium app can publish into folders** (`<ShenoraChromiumPublishFolders>true</ShenoraChromiumPublishFolders>`,

@@ -107,8 +107,12 @@ burns no version:
 3. **Pack**: `node devtools/dev.mjs pack` → `publish/packages/*.nupkg` + **two** npm tarballs
    (`@shenora/react` and the build-time `@shenora/cli`, D67 — both `package.json` versions and the README
    headline synced from `VersionPrefix`), each with its sha256 printed. It fails, before anything
-   publishes, if a package lacks a file its own targets name, or would ship a dependency floor other than
+   publishes, if a package lacks a file its own targets name, if `Shenora.Chromium` holds a native half that is no
+   binary of its RID or a binding of another version, or if a package would ship a dependency floor other than
    the one `src/Directory.Packages.props` declares (0.17.0 required the MAUI its runner had installed).
+   In the workflow (`SHENORA_RELEASE=1`) it also refuses, before it packs, a package it would have to leave out, a native no
+   record ties to the commit, a stand-in, and a file under `src/` that is not as the commit has it (the version bump's own
+   files excepted); and it ends by asking `pack --inspect` (below) of the set it made.
 4. **Publish NuGet** — Trusted Publishing (OIDC): `NuGet/login@v1` mints a short-lived key; no
    stored secret. One-time setup on nuget.org: Account → Trusted Publishing → policy for the
    repo + `release.yml`, scoped to the `Shenora.*` package glob. `--skip-duplicate` makes a re-run safe.
@@ -262,7 +266,8 @@ So (owner, 2026-08-02):
 - **The launcher binaries are BUILT BY THE RELEASE, both RIDs, and never committed.** `release.yml` has a
   matrix job (win-x64 + MSVC, linux-x64 + gcc) that builds and conformance-tests each one, and `publish`
   `needs:` it — so a launcher that fails conformance, or a missing RID, stops the release before anything
-  is published rather than silently shipping a package short. ⚠ Committing them was tried and reverted the
+  is published rather than silently shipping a package short. Each job stages its binary with `dev.mjs launcher --stage`, which
+  writes the same `built-from.json` as `cef-native` does, and the csproj asks for both binaries by name. ⚠ Committing them was tried and reverted the
   same day, history rewritten so the blob never existed: "a release might forget the download step" was a
   real risk solved in the wrong place — a build output in git, carrying only the ONE rid this machine
   builds, going stale the moment someone edited the C++ without rebuilding.
@@ -271,11 +276,20 @@ So (owner, 2026-08-02):
   compiled, win-arm64 against their headers and the SDK's static nethost; the `chromium-helper-macos` job builds
   the macOS helper for osx-x64 and osx-arm64 with clang, and `chromium-helper-linux` the Linux helper for linux-x64
   and linux-arm64 with zig, which also builds each Linux RID's starter (C++ over the launcher's X11 code, so the job installs libx11-dev and
-  libxrandr-dev first); `publish` `needs:` all of them (and the launcher) and asserts all six native halves and the two starters, and
-  `dev.mjs pack` compiles the macOS and Linux bindings it packs, once each, as `runtimes/osx/lib` and
+  libxrandr-dev first, which `cef-native` hands zig in a folder of their own: given a glibc to build for, it does not look in `/usr/include`,
+  and given all of that it would build for the runner's glibc), as the macOS job builds the macOS ones; `publish` `needs:` all of them (and the launcher) and asserts all six native
+  halves and the four starters, and `dev.mjs pack` compiles the macOS and Linux bindings it packs, once each, as `runtimes/osx/lib` and
   `runtimes/linux/lib`. Packing `Shenora.Chromium` without any one of them fails, so a Windows-only box cannot pack
   it: the macOS helpers need a Mac. ⚠ It first runs in CI on the release that first ships the package, so rehearse with
   `dry_run: true`.
+- **Whose build a staged native half is, is recorded, not guessed.** `cef-native` writes `built-from.json` beside each RID's natives, a
+  hash of every source they were built from (whatever its line endings) and of the files made. The jobs upload that folder whole, so `pack`
+  finds what they built of the commit being released to be this tree's, and says nothing. On a development machine `pack` builds the ones
+  that are not this tree's again where its OS can (Windows both of its own, which may fetch CEF for win-arm64), and lists the rest under
+  the packages it made: a note, never a refusal, since no one machine builds them all. With `SHENORA_RELEASE=1` it builds none and refuses:
+  the jobs' natives always match, so one that does not is a file from somewhere else. Packages of a tree with uncommitted changes under
+  `src/` name their commit with `-dirty` after it, for they carry the last release's version and were not to be told from it. ⚠ `built-from.json` must keep
+  a name without a leading dot, which `actions/upload-artifact` leaves out.
 - **`Shenora.Chromium.Codecs.win-x64` is NOT in this release.** It is not in `packableProjects`, so `pack` and
   `release.yml` never touch it; `.github/workflows/cef-codecs.yml` (manual, a self-hosted runner, hours per run)
   builds CEF with the proprietary codecs and packs it as a workflow artifact, and pushing that `.nupkg` to nuget.org is

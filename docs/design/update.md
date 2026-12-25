@@ -379,7 +379,7 @@ only the bar's rows.
   (`launcher-src/third_party/`, public domain / MIT). The X11 headers (`libx11-dev`, `libxrandr-dev`) are needed to
   build the screen, not to run it: without them the library builds as before, and a launcher given a screen warns at
   configure and shows none.
-- **An app with no update launcher (Windows, Chromium shell, D103):** `<ShenoraChromiumStartupScreen>` and the same options
+- **An app with no update launcher (Chromium shell, D103; Windows here, Linux and macOS in [shells.md](shells.md)):** `<ShenoraChromiumStartupScreen>` and the same options
   in the app's project (`…Width`, `…Height`, `…Background`, `…ProgressBar`, `…ProgressColor`, `…Corners`, `…Monitor`,
   `…TimeoutSeconds`: DIPs, `#RRGGBB`, `true`/`false`) have the build stamp the description and the PNG into `<App>.exe` as
   RCDATA (`SHENORA_STARTUP_SCREEN`, `SHENORA_STARTUP_IMAGE`), beside the icon and version it already gives CEF's launcher. The

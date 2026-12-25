@@ -56,14 +56,16 @@
   <!--
     FAIL LOUD rather than ship an empty package. A nupkg whose `runtimes/` folder is missing looks
     identical to a working one at restore time and only fails at the consumer's build, which is the
-    worst place to discover it.
+    worst place to discover it. EACH binary is asked for by name: with one RID's folder there and the
+    other's not, the package was made without a word. launcher-natives.mjs reads this list.
   -->
   <Target Name="RequireLauncherArtifacts" BeforeTargets="GenerateNuspec">
     <ItemGroup>
-      <_FoundLaunchers Include="$(LauncherArtifacts)/runtimes/**/native/*" />
+      <_ShenoraRequiredArtifact Include="$(LauncherArtifacts)/runtimes/win-x64/native/shenora-launcher.exe" Hint="release.yml's launcher job on Windows" />
+      <_ShenoraRequiredArtifact Include="$(LauncherArtifacts)/runtimes/linux-x64/native/shenora-launcher" Hint="release.yml's launcher job on Linux" />
     </ItemGroup>
-    <Error Condition="'@(_FoundLaunchers)' == ''"
-           Text="Shenora.Launcher has no binaries under $(LauncherArtifacts)/runtimes/**/native/. They are built by release.yml's launcher matrix (win-x64 + linux-x64) and downloaded there before packing. Packing an empty runtimes/ would produce a package that restores fine and fails at the consumer's build." />
+    <Error Condition="!Exists('%(_ShenoraRequiredArtifact.Identity)')"
+           Text="Shenora.Launcher is missing %(_ShenoraRequiredArtifact.Identity). %(_ShenoraRequiredArtifact.Hint) builds it, and it is downloaded there before packing. Without it the package restores fine and fails at the consumer's build." />
   </Target>
 
   <ItemGroup>
@@ -74,6 +76,9 @@
       C++ the moment someone edited it without rebuilding.
     -->
     <None Include="$(LauncherArtifacts)/runtimes/**/native/*" Pack="true" PackagePath="runtimes/" />
+    <!-- What each was built from, for `dev.mjs pack` and its inspect option (devtools/scripts/native-record.mjs). -->
+    <None Include="$(LauncherArtifacts)/runtimes/**/built-from.json" Pack="true" PackagePath="built-from/" />
+
     <!-- The ShenoraRelease target: an app's release, in one command. -->
     <None Include="build/*.targets" Pack="true" PackagePath="build/" />
 

@@ -44,7 +44,7 @@ public sealed class StartupScreen : IStartupScreen
     private int _closed;
 
     /// <summary>The screen of the launcher's window <paramref name="window"/>: an HWND on Windows, an X11 window id on
-    /// Linux. Null is no screen.</summary>
+    /// Linux, the id of the process that draws it on macOS. Null is no screen.</summary>
     /// <param name="window">The launcher's window, or null.</param>
     /// <param name="log">Where a close that failed is reported, at Debug.</param>
     public StartupScreen(ulong? window, ILogger? log = null) : this(window, CloseNative, log) { }
@@ -104,11 +104,46 @@ public sealed class StartupScreen : IStartupScreen
         // (ERROR_INVALID_WINDOW_HANDLE) rather than reaching another window: no class check is needed on Windows.
         if (OperatingSystem.IsWindows()) return PostMessageW((nint)window, WM_CLOSE, 0, 0) != 0;
         if (OperatingSystem.IsLinux()) return Xcb.Close(window);
+        if (OperatingSystem.IsMacOS()) return ScreenProcess.Close(window);
         return false;
     }
 
     private const uint WM_CLOSE = 0x0010;
     [DllImport("user32")] private static extern int PostMessageW(nint hwnd, uint msg, nint wParam, nint lParam);
+
+    /// <summary>
+    /// macOS: the process that draws the screen, a CHILD of this one (the starter spawned it, then became the app with exec), ended with
+    /// SIGTERM. waitpid is what the window class is on Linux: it answers for a child alone, and a child's pid is not reused until it has
+    /// been waited for, so the signal cannot reach another program.
+    /// </summary>
+    private static class ScreenProcess
+    {
+        private const int WNOHANG = 1;
+        private const int SIGTERM = 15;
+        private const int EINTR = 4;
+
+        [DllImport("libc", SetLastError = true)] private static extern int waitpid(int pid, out int status, int options);
+        [DllImport("libc", SetLastError = true)] private static extern int kill(int pid, int signal);
+
+        public static bool Close(ulong process)
+        {
+            if (process <= 1 || process > int.MaxValue) return false;
+            var pid = (int)process;
+            if (Wait(pid, WNOHANG) != 0) return false;   // it ended by itself (its timeout), or it is not this app's child
+            if (kill(pid, SIGTERM) != 0) return false;
+            // Collected off the caller's thread; uncollected it would stay a zombie for the app's life.
+            ThreadPool.UnsafeQueueUserWorkItem(static state => Wait((int)state!, 0), pid);
+            return true;
+        }
+
+        private static int Wait(int pid, int options)
+        {
+            int result;
+            do result = waitpid(pid, out _, options);
+            while (result < 0 && Marshal.GetLastPInvokeError() == EINTR);
+            return result;
+        }
+    }
 
     /// <summary>
     /// WM_DELETE_WINDOW, as the window manager's close sends it, to the launcher's window — through xcb, not Xlib: Xlib

@@ -33,7 +33,9 @@ internal static unsafe class MacPlatform
     {
         get
         {
+            // With a startup screen (D103) the bundle's <App> is the starter and this process runs <App>.App: the helpers keep the bundle's name.
             var app = Path.GetFileName(Environment.ProcessPath) ?? "App";
+            if (app.Length > 4 && app.EndsWith(".App", StringComparison.Ordinal)) app = app[..^4];
             return Path.Combine(Contents, "Frameworks", $"{app} Helper.app", "Contents", "MacOS", $"{app} Helper");
         }
     }
